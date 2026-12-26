@@ -47,7 +47,7 @@ let
   # nib: ignore[unused-binding] kept for the next release
   version = "1.0";
 in
-enabled == true # nib: ignore[bool-comparison]
+!enabled == true # nib: ignore[bool-comparison]
 ```
 
 | Directive                  | Scope                           |

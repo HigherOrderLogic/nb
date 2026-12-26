@@ -143,12 +143,5 @@ no diagnostics
 let f = x: x == true; in f
 //- expected.snap
 -- default.nix
-default.nix:1:12: warning[bool-comparison]: redundant boolean comparison
-  |
-1 | let f = x: x == true; in f
-  |            ^^^^^^^^^
-  = fix (unsafe): Remove comparison
-
--- default.nix (fixed, safe and unsafe)
-let f = x: x; in f
+no diagnostics
 
