@@ -15,7 +15,7 @@ use std::{
 
 use gen_lsp_types as lsp;
 use lsp_server::ErrorCode;
-use nib_eval::{Discovery, InputSource, LookupEntry, NixUse, Reason, Unresolved};
+use nib_eval::{Discovery, InputOrigin, LookupEntry, NixUse, Reason, Unresolved, store};
 use nib_lsp::{InputsSource, ServerOptions, convert};
 use nib_test::{
   Scratch,
@@ -45,7 +45,7 @@ fn client(folder: &Path, discovery: Option<Discovery>) -> TestClient {
 fn discovery(root: &Path, pinned: &Path) -> Discovery {
   Discovery {
     flake:       None,
-    source:      InputSource::Flake,
+    source:      Some(InputOrigin::Flake),
     inputs:      BTreeMap::from([
       ("self".to_owned(), root.to_owned()),
       ("foo".to_owned(), pinned.to_owned()),
@@ -57,6 +57,7 @@ fn discovery(root: &Path, pinned: &Path) -> Discovery {
       path:   pinned.to_owned(),
     }],
     unresolved:  vec![Unresolved {
+      origin: InputOrigin::Flake,
       name:   "bar".to_owned(),
       reason: Reason::NotFetched {
         store_path: PathBuf::from("/nix/store/0000-source"),
@@ -209,6 +210,15 @@ fn changed_functions_refresh_inlay_hints() {
 #[cfg(unix)]
 const EMPTY_HASH: &str = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
+// The hash of `bar` in `LOCK`.
+const LOCKED_HASH: &str = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+fn locked_path(hash: &str) -> PathBuf {
+  store::parse_sha256(hash)
+    .and_then(|digest| store::source_path(store::DEFAULT_STORE_DIR, &digest, "source"))
+    .unwrap_or_else(|| panic!("no store path for {hash}"))
+}
+
 // Log arguments in bin/calls. The PID and delay let tests shut down
 // mid-fetch. Builds report a hash mismatch so the server can extract the hash.
 #[cfg(unix)]
@@ -222,8 +232,9 @@ if [ "$1" = --no-out-link ]; then
   printf '%s\n' '@nix {{"action":"msg","level":0,"raw_msg":"hash mismatch in fixed-output derivation:\n  specified: sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n     got:    {EMPTY_HASH}"}}' >&2
   exit 1
 fi
-echo '"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source"'
-"#
+echo '"{}"'
+"#,
+    locked_path(LOCKED_HASH).display()
   );
   scratch.programs("bin", &["nix", "nix-instantiate", "nix-build"], &script)
 }
@@ -287,12 +298,7 @@ fn fetch_command_runs_nix_and_discovers_again() {
   let result = client
     .request::<lsp::ExecuteCommandRequest>(fetch_params(scratch.path()))
     .unwrap_or_else(|error| panic!("{error:?}"));
-  assert_eq!(
-    result,
-    Some(serde_json::json!([
-      "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source"
-    ]))
-  );
+  assert_eq!(result, Some(serde_json::json!([locked_path(LOCKED_HASH)])));
   let calls = fs::read_to_string(bin.join("calls")).unwrap_or_default();
   let fetch = calls
     .lines()

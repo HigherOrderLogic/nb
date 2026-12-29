@@ -172,7 +172,10 @@ fn source(node: &str, location: Location, locked: Option<&BTreeMap<String, Value
       }
       (within(&root, &subdir), root)
     },
-    Location::Derived { .. } | Location::Unavailable(_) => {
+    Location::Patched { .. }
+    | Location::Built { .. }
+    | Location::Derived { .. }
+    | Location::Unavailable(_) => {
       return json!({
         "sourceInfo": info,
         "error": format!("the flake input `{node}` has no usable source")

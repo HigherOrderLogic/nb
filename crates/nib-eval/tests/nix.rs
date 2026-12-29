@@ -18,7 +18,7 @@ use nib_eval::{
   Context,
   EvalError,
   HashOutcome,
-  InputSource,
+  InputOrigin,
   Limits,
   NixCli,
   NixUse,
@@ -193,7 +193,7 @@ fn builtins_and_probes() -> TestResult {
   let discovery = discover_inputs_in(&flake_dir, &section, Some(&cache), &env);
   assert_eq!(discovery.nix, NixUse::Asked, "{discovery:?}");
   assert!(discovery.warnings.is_empty(), "{:?}", discovery.warnings);
-  assert_eq!(discovery.source, InputSource::Flake);
+  assert_eq!(discovery.source, Some(InputOrigin::Flake));
   let root = flake_dir.canonicalize()?;
   assert_eq!(discovery.inputs.get("self"), Some(&root));
   assert_eq!(discovery.inputs.get("sub"), Some(&root.join("sub")));

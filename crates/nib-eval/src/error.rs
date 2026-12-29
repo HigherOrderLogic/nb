@@ -47,9 +47,15 @@ pub enum EvalError {
   /// `--version` printed nothing usable.
   #[error("`{command}` printed no version")]
   NoVersion { command: String },
-  /// A flake lock could not be read, or has no such input.
+  /// A lock or pin file could not be read, or has no such input to fetch.
   #[error("{path}: {message}")]
   Lock { path: PathBuf, message: String },
+  /// The fetched tree has a different store path than the lock specifies.
+  #[error("fetched {path}, but the lock file expects {expected}")]
+  FetchedElsewhere {
+    path:     PathBuf,
+    expected: PathBuf,
+  },
   /// The backend cannot invoke the required classic command.
   #[error("no `nix-instantiate` next to {binary}")]
   NoInstantiate { binary: PathBuf },

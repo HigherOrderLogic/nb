@@ -10,7 +10,7 @@ use std::{
 
 use crossbeam_channel::Sender;
 use nib_config::EvalSection;
-use nib_eval::{Discovery, InputSource, NixUse, Reason};
+use nib_eval::{Discovery, InputOrigin, NixUse, Reason};
 
 use crate::{
   handlers::code_action::fetch_input,
@@ -132,12 +132,13 @@ impl Inputs {
   /// With evaluation enabled, offer to fetch missing locked inputs once
   /// per folder and set of missing store paths.
   fn ask_to_fetch(&mut self, folder: &Path, discovery: &Discovery) -> Option<Question> {
-    if discovery.source != InputSource::Flake || discovery.nix == NixUse::Disabled {
+    if discovery.source != Some(InputOrigin::Flake) || discovery.nix == NixUse::Disabled {
       return None;
     }
     let (names, mut paths): (Vec<_>, Vec<_>) = discovery
       .unresolved
       .iter()
+      .filter(|entry| entry.origin == InputOrigin::Flake)
       .filter_map(|entry| {
         match &entry.reason {
           Reason::NotFetched { store_path } => Some((entry.name.clone(), store_path.clone())),
@@ -174,10 +175,12 @@ fn describe(folder: &Path, discovery: &Discovery) -> String {
     .map(String::as_str)
     .collect::<Vec<_>>();
   names.sort_unstable();
+  let source = discovery
+    .source
+    .map_or_else(|| "none".to_owned(), |origin| format!("{origin:?}"));
   let mut message = format!(
-    "inputs of {} from {:?}: {}; {} lookup path entries",
+    "inputs of {} from {source}: {}; {} lookup path entries",
     folder.display(),
-    discovery.source,
     if names.is_empty() {
       "none".to_owned()
     } else {
@@ -189,7 +192,7 @@ fn describe(folder: &Path, discovery: &Discovery) -> String {
     let unresolved = discovery
       .unresolved
       .iter()
-      .map(|entry| format!("{} ({})", entry.name, entry.reason))
+      .map(|entry| format!("{} {} ({})", entry.origin, entry.name, entry.reason))
       .collect::<Vec<_>>();
     message.push_str("; unresolved: ");
     message.push_str(&unresolved.join(", "));

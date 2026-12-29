@@ -10,18 +10,17 @@ pub mod registry;
 pub mod tack;
 
 use std::{
-  collections::BTreeMap,
+  collections::{BTreeMap, BTreeSet},
   ffi::OsString,
   fmt::Write as _,
-  fs,
   path::{Path, PathBuf},
 };
 
 pub use nib_analysis::LookupEntry;
-use nib_analysis::{Inputs, TackProject, flake::lock, resolve::normalise};
+use nib_analysis::{Inputs, TackProject, resolve::normalise};
 use nib_config::EvalSection;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{
   Cache,
@@ -36,27 +35,70 @@ use crate::{
   store,
 };
 
-/// Where the named inputs came from.
+/// What declares an input or lookup path entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InputSource {
+pub enum InputOrigin {
   /// The workspace's `flake.lock`.
   Flake,
   /// The workspace's tack pins.
   Tack,
-  /// The prefixed entries of the lookup path.
-  NixPath,
-  /// Nothing applied.
-  None,
+  /// The lookup path.
+  LookupPath,
+}
+
+impl InputOrigin {
+  /// The lock that pins inputs of this origin, if there is one.
+  #[must_use]
+  pub const fn lock(self) -> Option<LockOrigin> {
+    match self {
+      Self::Flake => Some(LockOrigin::Flake),
+      Self::Tack => Some(LockOrigin::Tack),
+      Self::LookupPath => None,
+    }
+  }
+}
+
+impl std::fmt::Display for InputOrigin {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Flake => LockOrigin::Flake.fmt(formatter),
+      Self::Tack => LockOrigin::Tack.fmt(formatter),
+      Self::LookupPath => formatter.write_str("lookup path entry"),
+    }
+  }
+}
+
+/// The lock [`fetch_input`] reads an input from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LockOrigin {
+  /// The workspace's `flake.lock`.
+  Flake,
+  /// The workspace's tack pins.
+  Tack,
+}
+
+impl std::fmt::Display for LockOrigin {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    formatter.write_str(match self {
+      Self::Flake => "flake input",
+      Self::Tack => "tack pin",
+    })
+  }
 }
 
 /// Why an input or lookup path entry has no path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Reason {
-  /// A locked tree is missing from the store.
+  /// A locked tree that [`fetch_input`] can fetch is missing from the store.
   NotFetched {
     /// The store path it would have.
     store_path: PathBuf,
   },
+  /// The patched tree of a tack pin is missing from the store. Only tack
+  /// can recreate it.
+  NotMaterialized,
+  /// The output of a tack pin that Nix builds is missing from the store.
+  NotBuilt,
   /// A local path that does not exist.
   Missing { path: PathBuf },
   /// The input is a single file, not a source tree.
@@ -86,6 +128,10 @@ impl std::fmt::Display for Reason {
   fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::NotFetched { .. } => formatter.write_str("not in the store"),
+      Self::NotMaterialized => {
+        formatter.write_str("patched tree not in the store; run `tack materialize`")
+      },
+      Self::NotBuilt => formatter.write_str("not built yet; Nix builds it on first use"),
       Self::Missing { path } => {
         write!(formatter, "{} does not exist", path.display())
       },
@@ -106,11 +152,24 @@ impl std::fmt::Display for Reason {
 /// An input or lookup path entry without a path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Unresolved {
+  /// What declares it. Flake inputs and tack pins may share a name.
+  pub origin: InputOrigin,
   /// The input path joined by `/` (`self`, `nixpkgs`, `nix/nixpkgs`), or
   /// the lookup path entry.
   pub name:   String,
   /// Why it has no path.
   pub reason: Reason,
+}
+
+/// A missing input that [`fetch_input`] can fetch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Fetchable<'a> {
+  /// The lock that pins it.
+  pub origin:     LockOrigin,
+  /// Its [`Unresolved::name`].
+  pub name:       &'a str,
+  /// The store path it would have.
+  pub store_path: &'a Path,
 }
 
 /// How discovery obtained the lookup path and fixed pin paths.
@@ -132,7 +191,7 @@ pub struct Discovery {
   /// Present when the workspace contains a flake.nix.
   pub flake:       Option<flake::Snapshot>,
   /// Where the named inputs came from.
-  pub source:      InputSource,
+  pub source:      Option<InputOrigin>,
   /// Existing input directories by name, including the flake root as `self`.
   pub inputs:      BTreeMap<String, PathBuf>,
   /// Inputs of each source directory after resolving `follows`.
@@ -168,6 +227,29 @@ impl Discovery {
     nib_analysis::find_file(&self.lookup_path, target, Path::exists)
   }
 
+  /// Lists the missing inputs [`fetch_input`] can fetch, one per store path.
+  #[must_use]
+  pub fn fetchable(&self) -> Vec<Fetchable<'_>> {
+    let mut seen = BTreeSet::new();
+    self
+      .unresolved
+      .iter()
+      .filter_map(|entry| {
+        match &entry.reason {
+          Reason::NotFetched { store_path } => {
+            Some(Fetchable {
+              origin: entry.origin.lock()?,
+              name: &entry.name,
+              store_path,
+            })
+          },
+          _ => None,
+        }
+      })
+      .filter(|input| seen.insert(input.store_path))
+      .collect()
+  }
+
   /// Builds analysis inputs using the caller's spelling of `root`.
   ///
   /// Flake arguments are indexed by source directory. Tack pins and
@@ -175,7 +257,7 @@ impl Discovery {
   #[must_use]
   pub fn analysis_inputs(&self, root: &Path) -> Inputs {
     let mut flakes = BTreeMap::new();
-    if self.source == InputSource::Flake {
+    if self.source == Some(InputOrigin::Flake) {
       let own = self
         .inputs
         .iter()
@@ -222,12 +304,12 @@ fn tack_dir(root: &Path, dir: &Path) -> PathBuf {
 pub enum Location {
   /// A directory outside the store, used live.
   Local(PathBuf),
-  /// A store path computed from a hash, and a subdirectory of it.
-  Store {
-    root:   PathBuf,
-    /// The subdirectory, possibly empty.
-    subdir: String,
-  },
+  /// A locked tree that `builtins.fetchTree` can fetch.
+  Store { root: PathBuf, subdir: String },
+  /// A tree that tack patches and adds to the store.
+  Patched { root: PathBuf, subdir: String },
+  /// A tree that Nix builds from a tack pin.
+  Built { root: PathBuf, subdir: String },
   /// The output of a tack fixed pin, which Nix computes.
   Derived { pin: String },
   /// No location.
@@ -242,34 +324,57 @@ impl Location {
     match self {
       Self::Local(path) => Self::Local(normalise(&path.join(relative))),
       Self::Store { root, subdir } => {
-        let joined = normalise(&Path::new("/").join(&subdir).join(relative));
-        let subdir = joined
-          .strip_prefix("/")
-          .unwrap_or(&joined)
-          .display()
-          .to_string();
-        Self::Store { root, subdir }
+        Self::Store {
+          root,
+          subdir: join_subdir(&subdir, relative),
+        }
       },
-      other => other,
+      Self::Patched { root, subdir } => {
+        Self::Patched {
+          root,
+          subdir: join_subdir(&subdir, relative),
+        }
+      },
+      Self::Built { root, subdir } => {
+        Self::Built {
+          root,
+          subdir: join_subdir(&subdir, relative),
+        }
+      },
+      other @ (Self::Derived { .. } | Self::Unavailable(_)) => other,
     }
   }
 }
 
-fn hashed(store_dir: &str, hash: &str, name: &str) -> Location {
-  let Some(digest) = store::parse_sha256(hash) else {
-    return Location::Unavailable(Reason::Invalid {
+fn join_subdir(subdir: &str, relative: &str) -> String {
+  let joined = normalise(&Path::new("/").join(subdir).join(relative));
+  joined
+    .strip_prefix("/")
+    .unwrap_or(&joined)
+    .display()
+    .to_string()
+}
+
+fn hashed(store_dir: &str, hash: &str, name: &str) -> Result<PathBuf, Reason> {
+  let digest = store::parse_sha256(hash).ok_or_else(|| {
+    Reason::Invalid {
       message: format!("unsupported hash `{hash}`"),
-    });
-  };
-  let Some(root) = store::source_path(store_dir, &digest, name) else {
-    return Location::Unavailable(Reason::Invalid {
+    }
+  })?;
+  store::source_path(store_dir, &digest, name).ok_or_else(|| {
+    Reason::Invalid {
       message: format!("invalid store path for `{name}`"),
-    });
-  };
-  Location::Store {
-    root,
-    subdir: String::new(),
-  }
+    }
+  })
+}
+
+fn locked_tree(store_dir: &str, hash: &str, name: &str) -> Location {
+  hashed(store_dir, hash, name).map_or_else(Location::Unavailable, |root| {
+    Location::Store {
+      root,
+      subdir: String::new(),
+    }
+  })
 }
 
 /// One input found in a lock or pin file.
@@ -330,35 +435,44 @@ pub fn lookup_expression(fixed: &[FixedPin]) -> String {
   expression
 }
 
-/// Fetches one locked input into the store and returns its path.
+/// Fetches one locked input of the project at `root` into the store and
+/// returns its path.
 ///
-/// Accepts nested paths such as `home-manager/nixpkgs`. May access the
-/// network and uses [`crate::process::FETCH_TIMEOUT`].
+/// `name` is an [`Unresolved::name`], including nested flake inputs such as
+/// `home-manager/nixpkgs`. May access the network and uses
+/// [`crate::process::FETCH_TIMEOUT`].
 ///
 /// # Errors
 ///
-/// Fails if evaluation is disabled, the lock is unreadable or invalid,
-/// the locked input is missing, or the fetch fails, times out or is cancelled.
+/// Returns an error if evaluation is disabled, the lock is unreadable or
+/// invalid, `builtins.fetchTree` cannot fetch the input, or the fetched tree
+/// has a different store path than the lock specifies.
 pub fn fetch_input(
   section: &EvalSection,
-  flake_dir: &Path,
-  input: &str,
+  root: &Path,
+  origin: LockOrigin,
+  name: &str,
   cancel: &Cancel,
 ) -> Result<PathBuf, EvalError> {
   let run = Run::fetch(section, cancel)?;
-  let path = flake_dir.join("flake.lock");
-  let lock_error = |message: String| {
-    EvalError::Lock {
-      path: path.clone(),
-      message,
-    }
+  let env = &process_environment;
+  let locked = match origin {
+    LockOrigin::Flake => flake::fetch_attributes(root, name)?,
+    LockOrigin::Tack => tack::fetch_attributes(&tack::directory(root, env), name)?,
   };
-  let text = fs::read_to_string(&path).map_err(|error| lock_error(error.to_string()))?;
-  let lock = lock::parse(&text).map_err(lock_error)?;
-  let locked = lock
-    .fetch_attributes(input)
-    .ok_or_else(|| lock_error(format!("no locked input `{input}`")))?;
-  NixCli::new(&section.binary, run.limits)?.fetch_tree(&locked, &run)
+  let path = NixCli::new(&section.binary, run.limits)?.fetch_tree(&locked, &run)?;
+  match expected_path(&locked, &store::store_dir(env)) {
+    // Discovery would keep reporting the input as missing.
+    Some(expected) if expected != path => Err(EvalError::FetchedElsewhere { path, expected }),
+    _ => Ok(path),
+  }
+}
+
+// Store path we expect this lock entry to land at.
+fn expected_path(locked: &Map<String, Value>, store_dir: &str) -> Option<PathBuf> {
+  let text = |key: &str| locked.get(key).and_then(Value::as_str);
+  let digest = store::parse_sha256(text("narHash")?)?;
+  store::source_path(store_dir, &digest, text("name").unwrap_or("source"))
 }
 
 fn process_environment(name: &str) -> Option<OsString> {
@@ -438,7 +552,7 @@ pub fn discover_inputs_in(
   let fixed_paths = answer.map(|answer| answer.fixed);
   let mut discovery = Discovery {
     flake,
-    source: InputSource::None,
+    source: None,
     inputs: BTreeMap::new(),
     nested: BTreeMap::new(),
     tack: None,
@@ -448,19 +562,19 @@ pub fn discover_inputs_in(
     nix,
   };
   for read in reads {
-    let resolved = resolve_planned(&read.planned, fixed_paths.as_ref());
+    let resolved = resolve_planned(read.origin, &read.planned, fixed_paths.as_ref());
     discovery.unresolved.extend(resolved.unresolved);
     for (dir, inputs) in resolved.nested {
       discovery.nested.entry(dir).or_insert(inputs);
     }
-    if read.source == InputSource::Tack {
+    if read.origin == InputOrigin::Tack {
       discovery.tack = Some(TackPins {
         dir:  read.dir,
         pins: resolved.inputs.clone(),
       });
     }
-    if discovery.source == InputSource::None {
-      discovery.source = read.source;
+    if discovery.source.is_none() {
+      discovery.source = Some(read.origin);
       discovery.inputs = resolved.inputs;
     }
   }
@@ -471,13 +585,14 @@ pub fn discover_inputs_in(
       Ok(resolved) => nix_entries.push(resolved),
       Err(reason) => {
         discovery.unresolved.push(Unresolved {
+          origin: InputOrigin::LookupPath,
           name: entry.clone(),
           reason,
         });
       },
     }
   }
-  if discovery.source == InputSource::None {
+  if discovery.source.is_none() {
     for entry in nix_entries.iter().filter(|entry| !entry.prefix.is_empty()) {
       if entry.path.is_dir() && !discovery.inputs.contains_key(&entry.prefix) {
         discovery
@@ -486,13 +601,13 @@ pub fn discover_inputs_in(
       }
     }
     if !discovery.inputs.is_empty() {
-      discovery.source = InputSource::NixPath;
+      discovery.source = Some(InputOrigin::LookupPath);
     }
   }
   // Inside a flake or tack project `<nixpkgs>` conventionally means its
   // own nixpkgs, so its named inputs come before the configured lookup path.
   // Inputs read from the lookup path are in it already.
-  let named = if discovery.source == InputSource::NixPath {
+  let named = if discovery.source == Some(InputOrigin::LookupPath) {
     Vec::new()
   } else {
     let pins = discovery
@@ -519,7 +634,7 @@ pub fn discover_inputs_in(
 
 /// Inputs and cache dependencies read from one workspace source.
 pub struct Read {
-  pub source:  InputSource,
+  pub origin:  InputOrigin,
   /// The directory holding its files.
   pub dir:     PathBuf,
   pub planned: Vec<Planned>,
@@ -542,7 +657,11 @@ struct Resolved {
   unresolved: Vec<Unresolved>,
 }
 
-fn resolve_planned(planned: &[Planned], fixed: Option<&BTreeMap<String, String>>) -> Resolved {
+fn resolve_planned(
+  origin: InputOrigin,
+  planned: &[Planned],
+  fixed: Option<&BTreeMap<String, String>>,
+) -> Resolved {
   let mut out = Resolved::default();
   let resolved = planned
     .iter()
@@ -576,6 +695,7 @@ fn resolve_planned(planned: &[Planned], fixed: Option<&BTreeMap<String, String>>
       },
       Some(Err(reason)) => {
         out.unresolved.push(Unresolved {
+          origin,
           name,
           reason: reason.clone(),
         });
@@ -596,6 +716,13 @@ fn check(location: &Location, fixed: Option<&BTreeMap<String, String>>) -> Resul
       Err(Reason::Missing { path })
     }
   };
+  let stored = |root: &Path, subdir: &str, missing: Reason| {
+    if root.exists() {
+      directory(within(root, subdir))
+    } else {
+      Err(missing)
+    }
+  };
   match location {
     Location::Local(path) => {
       directory(path.clone())?;
@@ -604,24 +731,19 @@ fn check(location: &Location, fixed: Option<&BTreeMap<String, String>>) -> Resul
         .map_err(|_| Reason::Missing { path: path.clone() })
     },
     Location::Store { root, subdir } => {
-      if !root.exists() {
-        return Err(Reason::NotFetched {
-          store_path: root.clone(),
-        });
-      }
-      directory(within(root, subdir))
+      stored(root, subdir, Reason::NotFetched {
+        store_path: root.clone(),
+      })
     },
+    Location::Patched { root, subdir } => stored(root, subdir, Reason::NotMaterialized),
+    Location::Built { root, subdir } => stored(root, subdir, Reason::NotBuilt),
     Location::Derived { pin } => {
       let path = fixed
         .and_then(|fixed| fixed.get(pin))
         .ok_or(Reason::NeedsNix)?;
       let path = PathBuf::from(path);
       match path.parent() {
-        Some(output) if !output.exists() => {
-          Err(Reason::NotFetched {
-            store_path: output.to_owned(),
-          })
-        },
+        Some(output) if !output.exists() => Err(Reason::NotBuilt),
         _ => directory(path),
       }
     },

@@ -1,0 +1,45 @@
+{
+  "nixpkgs": {
+    "type": "github",
+    "owner": "nixos",
+    "repo": "nixpkgs",
+    "rev": "89abcdef0123456789abcdef0123456789abcdef",
+    "narHash": "sha256-AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+    "lastModified": 1700000000,
+    "name": "renamed",
+    "dir": "lib",
+    "public": true,
+    "archive": { "hash": "sha256-AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=" },
+    "signedBy": "someone",
+    "tag": "v1",
+    "version": "1"
+  },
+  "patched": {
+    "type": "github",
+    "owner": "example",
+    "repo": "patched",
+    "rev": "0123456789abcdef0123456789abcdef01234567",
+    "narHash": "sha256-BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+    "patched": {
+      "path": "/nix/store/00000000000000000000000000000000-source",
+      "narHash": "sha256-BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU="
+    }
+  },
+  "built": {
+    "type": "github",
+    "owner": "example",
+    "repo": "built",
+    "rev": "0123456789abcdef0123456789abcdef01234567",
+    "narHash": "sha256-BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+    "archive": {
+      "hash": "sha256-BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+      "outHash": "sha256-CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg="
+    }
+  },
+  "fixed": {
+    "type": "fixed",
+    "url": "https://example.org/fixed.tar.gz",
+    "sha256": "sha256-CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=",
+    "unpack": "tarball"
+  }
+}

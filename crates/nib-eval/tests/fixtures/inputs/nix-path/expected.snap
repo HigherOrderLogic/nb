@@ -1,6 +1,6 @@
 
 discovery:
-source: NixPath
+source: LookupPath
 nix: Disabled
 inputs:
   nixpkgs: <root>/channels/nixpkgs
@@ -9,11 +9,11 @@ lookup path:
   nixpkgs=<root>/channels/nixpkgs
   =<root>/channels
 unresolved:
-  home-manager=https://github.com/nix-community/home-manager/archive/master.tar.gz: Remote { entry: "home-manager=https://github.com/nix-community/home-manager/archive/master.tar.gz" }
-  nixos=flake:nixpkgs: Remote { entry: "nixos=flake:nixpkgs" }
-  channel:nixos-unstable: Remote { entry: "channel:nixos-unstable" }
-  relative/dir: Relative { entry: "relative/dir" }
-  missing=/nonexistent/nib-fixture: Missing { path: "/nonexistent/nib-fixture" }
+  lookup path entry home-manager=https://github.com/nix-community/home-manager/archive/master.tar.gz: Remote { entry: "home-manager=https://github.com/nix-community/home-manager/archive/master.tar.gz" }
+  lookup path entry nixos=flake:nixpkgs: Remote { entry: "nixos=flake:nixpkgs" }
+  lookup path entry channel:nixos-unstable: Remote { entry: "channel:nixos-unstable" }
+  lookup path entry relative/dir: Relative { entry: "relative/dir" }
+  lookup path entry missing=/nonexistent/nib-fixture: Missing { path: "/nonexistent/nib-fixture" }
 warnings:
 <nixpkgs>: <root>/channels/nixpkgs
 <nixpkgs/default.nix>: <root>/channels/nixpkgs/default.nix

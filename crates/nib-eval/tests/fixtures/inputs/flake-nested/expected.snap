@@ -35,16 +35,16 @@ lookup path:
   nixpkgs=<fixtures>/nix-path/channels/nixpkgs
   =<fixtures>/nix-path/channels
 unresolved:
-  fenix: NotFetched { store_path: "<store>/qmdvfc2vn20cf05dn6x0kk1cyly49ynz-source" }
-  nix-master: NotFetched { store_path: "<store>/bpajqw08jd7pn95kmz8bak7bglxgjh6k-source" }
-  nixpkgs: NotFetched { store_path: "<store>/74hxznbbi90lqsj3pcpfdfx0v95a99g5-source" }
-  fenix/rust-analyzer-src: NotFetched { store_path: "<store>/s345ivmzg6n69ix9b1gjyqlz6ix69nik-source" }
-  nix-master/flake-compat: NotFetched { store_path: "<store>/g6x3z8fmc9y1d4ws7c83w7nnmxl3l1wy-source" }
-  nix-master/flake-parts: NotFetched { store_path: "<store>/0cz7yvhaq08nl4h3b7vmr1ca0fy4rs4c-source" }
-  nix-master/git-hooks-nix: NotFetched { store_path: "<store>/s7svm1q1hgzacbgz4xhzbin98rb2l8vq-source" }
-  nix-master/nixpkgs: NotFetched { store_path: "<store>/nksdmsa2hwqyg49mkj79hin0ymyz6fr8-source" }
-  nix-master/nixpkgs-23-11: NotFetched { store_path: "<store>/lvpprpah7xvfx6q0x2c6z27wzrl2maig-source" }
-  nix-master/nixpkgs-regression: NotFetched { store_path: "<store>/2f4kjw5bys8flwqvg34marv87qgzvan3-source" }
+  flake input fenix: NotFetched { store_path: "<store>/qmdvfc2vn20cf05dn6x0kk1cyly49ynz-source" }
+  flake input nix-master: NotFetched { store_path: "<store>/bpajqw08jd7pn95kmz8bak7bglxgjh6k-source" }
+  flake input nixpkgs: NotFetched { store_path: "<store>/74hxznbbi90lqsj3pcpfdfx0v95a99g5-source" }
+  flake input fenix/rust-analyzer-src: NotFetched { store_path: "<store>/s345ivmzg6n69ix9b1gjyqlz6ix69nik-source" }
+  flake input nix-master/flake-compat: NotFetched { store_path: "<store>/g6x3z8fmc9y1d4ws7c83w7nnmxl3l1wy-source" }
+  flake input nix-master/flake-parts: NotFetched { store_path: "<store>/0cz7yvhaq08nl4h3b7vmr1ca0fy4rs4c-source" }
+  flake input nix-master/git-hooks-nix: NotFetched { store_path: "<store>/s7svm1q1hgzacbgz4xhzbin98rb2l8vq-source" }
+  flake input nix-master/nixpkgs: NotFetched { store_path: "<store>/nksdmsa2hwqyg49mkj79hin0ymyz6fr8-source" }
+  flake input nix-master/nixpkgs-23-11: NotFetched { store_path: "<store>/lvpprpah7xvfx6q0x2c6z27wzrl2maig-source" }
+  flake input nix-master/nixpkgs-regression: NotFetched { store_path: "<store>/2f4kjw5bys8flwqvg34marv87qgzvan3-source" }
 warnings:
 <nixpkgs>: <fixtures>/nix-path/channels/nixpkgs
 <nixpkgs/default.nix>: <fixtures>/nix-path/channels/nixpkgs/default.nix

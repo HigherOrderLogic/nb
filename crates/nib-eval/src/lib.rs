@@ -44,7 +44,9 @@ pub use failure::{EvalFailure, Frame, Position};
 pub use hash::HashOutcome;
 pub use inputs::{
   Discovery,
-  InputSource,
+  Fetchable,
+  InputOrigin,
+  LockOrigin,
   LookupEntry,
   NixUse,
   Reason,

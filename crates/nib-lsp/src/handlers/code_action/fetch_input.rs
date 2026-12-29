@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use gen_lsp_types as lsp;
 use nib_analysis::flake::{declarations, is_flake};
-use nib_eval::Reason;
+use nib_eval::{InputOrigin, LockOrigin, Reason};
 use serde_json::Value;
 
 use crate::{Error, Snapshot, handlers::command::Background};
@@ -51,7 +51,9 @@ pub(super) fn actions(cursor: &super::Cursor<'_>) -> Vec<lsp::CodeAction> {
           .is_some_and(|own| own == directory)
     })
     .flat_map(|(_, discovery)| &discovery.unresolved)
-    .filter(|entry| matches!(entry.reason, Reason::NotFetched { .. }))
+    .filter(|entry| {
+      entry.origin == InputOrigin::Flake && matches!(entry.reason, Reason::NotFetched { .. })
+    })
     .filter(|entry| {
       entry.name == declaration.name
         || entry
@@ -104,7 +106,13 @@ pub(crate) fn run(
     if inputs.len() > 1 {
       background.progress(format!("`{input}`"));
     }
-    match nib_eval::fetch_input(&eval, &directory, input, background.cancel()) {
+    match nib_eval::fetch_input(
+      &eval,
+      &directory,
+      LockOrigin::Flake,
+      input,
+      background.cancel(),
+    ) {
       Ok(path) => paths.push(path.display().to_string()),
       Err(error) => {
         failures.push(format!(

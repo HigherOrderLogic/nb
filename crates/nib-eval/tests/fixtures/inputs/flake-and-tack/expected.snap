@@ -1,0 +1,31 @@
+flake.lock version 7:
+  self: local <root> (flake)
+    nixpkgs -> nixpkgs
+  nixpkgs: store /nix/store/1k81s78hfcirycbbq0942dblf6vgghp9-source (flake)
+tack pins:
+  alias: store /nix/store/i5jyv8h019n50cyk8qzspb712pxmw3x9-source + lib (flake)
+  built: store /nix/store/52z7a54ahxdpi0fsdszif8lsh8b836zh-source + source (not a flake)
+  fixed: derived by nix (fixed) (not a flake)
+  nixpkgs: store /nix/store/i5jyv8h019n50cyk8qzspb712pxmw3x9-source + lib (flake)
+  patched: store /nix/store/00000000000000000000000000000000-source (flake)
+  fixed for nix: fixed https://example.org/fixed.tar.gz sha256-CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=
+
+discovery:
+source: Flake
+nix: Disabled
+inputs:
+  self: <root>
+nested:
+lookup path:
+unresolved:
+  flake input nixpkgs: NotFetched { store_path: "<store>/21b5m9ah6nfp69w0qg25sfr4s7afzi9h-source" }
+  tack pin alias: NotFetched { store_path: "<store>/9cn4swcsm6gm92b5m55rcgmjahank5rc-source" }
+  tack pin built: NotBuilt
+  tack pin fixed: NeedsNix
+  tack pin nixpkgs: NotFetched { store_path: "<store>/9cn4swcsm6gm92b5m55rcgmjahank5rc-source" }
+  tack pin patched: NotMaterialized
+warnings:
+<nixpkgs>: not found
+<nixpkgs/default.nix>: not found
+<extra>: not found
+<sub/flake.nix>: not found

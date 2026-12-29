@@ -1,6 +1,6 @@
 
 discovery:
-source: NixPath
+source: LookupPath
 nix: Disabled
 inputs:
   extra: <root>/pinned/nixpkgs
@@ -10,10 +10,10 @@ lookup path:
   nixpkgs=<root>/pinned/nixpkgs
   extra=<root>/pinned/nixpkgs
 unresolved:
-  home-manager=flake:home-manager: Remote { entry: "home-manager=flake:home-manager" }
-  locked=flake:locked: Remote { entry: "locked=flake:locked" }
-  global=flake:unknown: Remote { entry: "global=flake:unknown" }
-  branch=flake:nixpkgs/nixos-unstable: Remote { entry: "branch=flake:nixpkgs/nixos-unstable" }
+  lookup path entry home-manager=flake:home-manager: Remote { entry: "home-manager=flake:home-manager" }
+  lookup path entry locked=flake:locked: Remote { entry: "locked=flake:locked" }
+  lookup path entry global=flake:unknown: Remote { entry: "global=flake:unknown" }
+  lookup path entry branch=flake:nixpkgs/nixos-unstable: Remote { entry: "branch=flake:nixpkgs/nixos-unstable" }
 warnings:
 <nixpkgs>: <root>/pinned/nixpkgs
 <nixpkgs/default.nix>: <root>/pinned/nixpkgs/default.nix
