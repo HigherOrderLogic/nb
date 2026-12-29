@@ -1,0 +1,104 @@
+=== node ids
+//- default.nix
+{
+  lib,
+  stdenv,
+  pytestCheckHook,
+}:
+stdenv.mkDerivation {
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ pytestCheckHook ];
+  disabledTests = [
+    "TestA::test_b"
+    "test_c"
+    "test_d[std::string]"
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isDarwin [
+    # sandbox
+    "tests/test_e.py::test_f[1]"
+  ];
+}
+
+//- expected.snap
+-- default.nix
+default.nix:10:5: warning[unmatchable-disabled-test]: `TestA::test_b` never matches, so it disables nothing
+   |
+10 |     "TestA::test_b"
+   |     ^^^^^^^^^^^^^^^
+  = note: `disabledTests` takes single names, `disabledTestPaths` takes `path.py::Class::test`
+  = fix (unsafe): Match `test_b` in any class
+default.nix:16:5: warning[unmatchable-disabled-test]: `tests/test_e.py::test_f[1]` never matches, so it disables nothing
+   |
+16 |     "tests/test_e.py::test_f[1]"
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: `disabledTests` takes single names, `disabledTestPaths` takes `path.py::Class::test`
+  = fix (unsafe): Match `test_f[1]` in any class
+
+-- default.nix (fixed, safe and unsafe)
+{
+  lib,
+  stdenv,
+  pytestCheckHook,
+}:
+stdenv.mkDerivation {
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ pytestCheckHook ];
+  disabledTests = [
+    "test_b"
+    "test_c"
+    "test_d[std::string]"
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isDarwin [
+    # sandbox
+    "test_f[1]"
+  ];
+}
+
+
+=== list in a let body
+//- default.nix
+{ stdenv, pytestCheckHook }:
+stdenv.mkDerivation {
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ pytestCheckHook ];
+  disabledTests =
+    let
+      others = [ "TestA::test_b" ];
+    in
+    [ "TestC::test_d" ] ++ others;
+}
+
+//- expected.snap
+-- default.nix
+default.nix:9:7: warning[unmatchable-disabled-test]: `TestC::test_d` never matches, so it disables nothing
+  |
+9 |     [ "TestC::test_d" ] ++ others;
+  |       ^^^^^^^^^^^^^^^
+  = note: `disabledTests` takes single names, `disabledTestPaths` takes `path.py::Class::test`
+  = fix (unsafe): Match `test_d` in any class
+
+-- default.nix (fixed, safe and unsafe)
+{ stdenv, pytestCheckHook }:
+stdenv.mkDerivation {
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ pytestCheckHook ];
+  disabledTests =
+    let
+      others = [ "TestA::test_b" ];
+    in
+    [ "test_d" ] ++ others;
+}
+
+
+=== without the hook
+//- default.nix
+{ stdenv, pytest }:
+stdenv.mkDerivation {
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ pytest ];
+  disabledTests = [ "TestA::test_b" ];
+}
+//- expected.snap
+-- default.nix
+no diagnostics
+
