@@ -246,8 +246,18 @@ type comment when a function takes plain values, or to document it for readers:
 
 ### Missing inputs
 
-nib looks in `flake.lock`, tack pins, then `NIX_PATH`. If a locked input
-is missing from the store, choose **Fetch inputs** in the editor.
+nib looks in `flake.lock`, tack pins, then `NIX_PATH`. If locked inputs are
+missing from the store, nib asks whether to fetch them. Choose **Fetch inputs**
+to fetch all missing flake inputs and tack pins. nib asks again in the same
+session only when another input goes missing.
+
+If you dismissed the prompt or your editor does not show it, run the source
+action **Fetch missing inputs** (kind `source.fetchInputs.nib`) in any Nix file
+of the project.
+
+nib cannot fetch patched or built tack pins. For patched pins, run
+`tack materialize`. Nix builds the others on first use.
+
 For a `flake:` lookup, check your user or system registry.
 
 ## Inlay hints

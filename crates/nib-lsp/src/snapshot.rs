@@ -236,6 +236,9 @@ pub(crate) struct Snapshot {
   pub signatures:       crate::evaluation::SessionState,
   /// Stops child processes on request cancellation or server shutdown.
   pub cancel:           nib_eval::Cancel,
+  /// Server-reserved progress token for `workspace/executeCommand` when the
+  /// client sent none. Announced only if the handler starts progress.
+  pub progress:         Option<lsp::ProgressToken>,
   pub(crate) documents: Arc<HashMap<lsp::Uri, Document>>,
 }
 
@@ -265,8 +268,17 @@ impl Snapshot {
   /// containing `path`.
   #[must_use]
   pub(crate) fn discovery_of(&self, path: &std::path::Path) -> Option<&nib_eval::Discovery> {
+    self.project_of(path).map(|(_, discovery)| discovery)
+  }
+
+  /// Returns the innermost project containing `path` with its discovered
+  /// inputs.
+  #[must_use]
+  pub(crate) fn project_of(
+    &self,
+    path: &std::path::Path,
+  ) -> Option<&(PathBuf, nib_eval::Discovery)> {
     crate::config::innermost(self.inputs.iter(), |(folder, _)| Some(folder), path)
-      .map(|(_, discovery)| discovery)
   }
 
   /// Returns the URI of a database file: the one it is open under, or its

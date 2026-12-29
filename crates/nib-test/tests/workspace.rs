@@ -15,18 +15,25 @@ use std::{
 
 use gen_lsp_types as lsp;
 use lsp_server::ErrorCode;
+use nib_config::EvalSection;
 use nib_eval::{Discovery, InputOrigin, LookupEntry, NixUse, Reason, Unresolved, store};
-use nib_lsp::{InputsSource, ServerOptions, convert};
+use nib_lsp::{FETCH_INPUTS, InputsSource, ServerOptions, convert};
 use nib_test::{
   Scratch,
   lsp::{ClientOptions, TestClient, apply_edits, at as lsp_at},
 };
 
 fn client(folder: &Path, discovery: Option<Discovery>) -> TestClient {
+  client_with(
+    folder,
+    discovery.map_or(InputsSource::None, |discovery| {
+      InputsSource::Given(Box::new(discovery))
+    }),
+  )
+}
+
+fn client_with(folder: &Path, inputs: InputsSource) -> TestClient {
   let defaults = ClientOptions::default();
-  let inputs = discovery.map_or(InputsSource::None, |discovery| {
-    InputsSource::Given(Box::new(discovery))
-  });
   TestClient::start(&ClientOptions {
     encodings: vec![lsp::PositionEncodingKind::UTF8],
     folders: vec![folder.to_owned()],
@@ -139,21 +146,6 @@ fn discovered_inputs_reach_the_analysis() {
     definition_targets(&mut client, &flake_uri, position(2, 52)),
     [target]
   );
-  let actions = client
-    .code_actions(
-      &flake_uri,
-      lsp::Range {
-        start: position(1, 10),
-        end:   position(1, 10),
-      },
-      None,
-    )
-    .unwrap_or_else(|error| panic!("{error:?}"));
-  let fetch = actions
-    .iter()
-    .find_map(|action| action.command.as_ref())
-    .unwrap_or_else(|| panic!("no fetch action: {actions:?}"));
-  assert_eq!(fetch.command, "nib.fetchInput");
   // Rediscovery after a lock change must not repeat the warning.
   changed(
     &client,
@@ -213,6 +205,9 @@ const EMPTY_HASH: &str = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 // The hash of `bar` in `LOCK`.
 const LOCKED_HASH: &str = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
+// The hash of the tack pin `bar`.
+const PINNED_HASH: &str = "sha256-AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
+
 fn locked_path(hash: &str) -> PathBuf {
   store::parse_sha256(hash)
     .and_then(|digest| store::source_path(store::DEFAULT_STORE_DIR, &digest, "source"))
@@ -232,8 +227,13 @@ if [ "$1" = --no-out-link ]; then
   printf '%s\n' '@nix {{"action":"msg","level":0,"raw_msg":"hash mismatch in fixed-output derivation:\n  specified: sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n     got:    {EMPTY_HASH}"}}' >&2
   exit 1
 fi
-echo '"{}"'
+case "$*" in
+  *{PINNED_HASH}*) echo '"{}"' ;;
+  *fetchTree*) echo '"{}"' ;;
+  *) echo '{{"nix_path":[],"fixed":{{}}}}' ;;
+esac
 "#,
+    locked_path(PINNED_HASH).display(),
     locked_path(LOCKED_HASH).display()
   );
   scratch.programs("bin", &["nix", "nix-instantiate", "nix-build"], &script)
@@ -277,13 +277,10 @@ fn fetch_workspace(delay: u32) -> (Scratch, PathBuf) {
   (scratch, bin)
 }
 
-fn fetch_params(dir: &Path) -> lsp::ExecuteCommandParams {
+fn fetch_params(root: &Path) -> lsp::ExecuteCommandParams {
   lsp::ExecuteCommandParams {
     command:                   "nib.fetchInput".to_owned(),
-    arguments:                 Some(vec![
-      serde_json::Value::String(dir.display().to_string()),
-      serde_json::Value::String("bar".to_owned()),
-    ]),
+    arguments:                 Some(vec![serde_json::json!(root)]),
     work_done_progress_params: lsp::WorkDoneProgressParams::default(),
   }
 }
@@ -331,7 +328,61 @@ fn fetch_command_runs_nix_and_discovers_again() {
   assert_eq!(client.shutdown(), Ok(()));
 }
 
-fn questions(client: &TestClient) -> Vec<lsp::ShowMessageRequestParams> {
+// `bar` is missing in both origins with different trees. `alias` shares the
+// tree of the pin, and `patched` cannot be fetched.
+fn both_origins(scratch: &Scratch, bin: &Path) -> Discovery {
+  scratch.write(
+    ".tack/pins.toml",
+    r#"[inputs]
+bar.url = "github:example/bar"
+alias.follows = "bar"
+patched = { url = "github:example/patched", patches = ["fix.patch"] }
+"#,
+  );
+  scratch.write(
+    ".tack/pins.lock.json",
+    &serde_json::json!({
+      "bar": {
+        "type": "github",
+        "owner": "example",
+        "repo": "bar",
+        "rev": "89abcdef0123456789abcdef0123456789abcdef",
+        "narHash": PINNED_HASH,
+        "public": true,
+      },
+      "patched": {
+        "type": "github",
+        "narHash": LOCKED_HASH,
+        "patched": { "path": "/nix/store/00000000000000000000000000000000-source" },
+      },
+    })
+    .to_string(),
+  );
+  let section = EvalSection {
+    binary: bin.join("nix").display().to_string(),
+    ..EvalSection::default()
+  };
+  let found = nib_eval::discover_inputs_in(scratch.path(), &section, None, &|_| None);
+  assert_eq!(found.nix, NixUse::Asked, "{:?}", found.warnings);
+  found
+}
+
+const fn cursor(line: u32, character: u32) -> lsp::Range {
+  let at = position(line, character);
+  lsp::Range {
+    start: at,
+    end:   at,
+  }
+}
+
+// Flushes pending events with a dummy request, then returns seen prompts.
+fn questions(client: &mut TestClient) -> Vec<lsp::ShowMessageRequestParams> {
+  let rejected = client.request::<lsp::ExecuteCommandRequest>(lsp::ExecuteCommandParams {
+    command:                   "nib.none".to_owned(),
+    arguments:                 None,
+    work_done_progress_params: lsp::WorkDoneProgressParams::default(),
+  });
+  assert!(rejected.is_err(), "{rejected:?}");
   client
     .received
     .iter()
@@ -340,49 +391,56 @@ fn questions(client: &TestClient) -> Vec<lsp::ShowMessageRequestParams> {
     .collect()
 }
 
-#[cfg(unix)]
+fn progress_creations(client: &TestClient) -> Vec<lsp::ProgressToken> {
+  client
+    .received
+    .iter()
+    .filter(|request| request.method == "window/workDoneProgress/create")
+    .filter_map(|request| {
+      serde_json::from_value::<lsp::WorkDoneProgressCreateParams>(request.params.clone()).ok()
+    })
+    .map(|params| params.token)
+    .collect()
+}
+
+fn fetches(bin: &Path) -> usize {
+  fs::read_to_string(bin.join("calls"))
+    .unwrap_or_default()
+    .lines()
+    .filter(|line| line.contains("fetchTree"))
+    .count()
+}
+
 #[test]
-fn unfetched_inputs_are_offered_once() {
+fn prompt_fetches_every_origin_once() {
   let (scratch, bin) = fetch_workspace(0);
-  let pinned = scratch.path().join("store/foo");
-  let given = Discovery {
-    nix: NixUse::Asked,
-    ..discovery(scratch.path(), &pinned)
-  };
+  let given = both_origins(&scratch, &bin);
   let mut client = client(scratch.path(), Some(given));
   client.answers.insert(
     "window/showMessageRequest".to_owned(),
     serde_json::json!({ "title": "Fetch inputs" }),
   );
-  wait_for_inputs(&mut client);
-  let token = lsp::ProgressToken::String("nib-run-1".to_owned());
-  let end = |params: &lsp::ProgressParams| {
-    params.token == token
-      && params.value.get("kind").and_then(serde_json::Value::as_str) == Some("end")
-  };
-  client
-    .next_notification::<lsp::ProgressNotification>(end)
-    .unwrap_or_else(|error| panic!("the fetch did not end: {error}"));
-  let asked = questions(&client);
-  assert_eq!(asked.len(), 1, "{asked:?}");
+  let logged = wait_for_inputs(&mut client);
   assert!(
-    asked[0]
-      .message
-      .ends_with("missing flake input in the Nix store: bar"),
-    "{}",
-    asked[0].message
+    logged.contains("tack pin patched (patched tree not in the store; run `tack materialize`)"),
+    "{logged}"
   );
-  let calls = fs::read_to_string(bin.join("calls")).unwrap_or_default();
-  assert!(calls.contains("fetchTree"), "{calls}");
+  let token = lsp::ProgressToken::String("nib-command-0".to_owned());
+  let kind = |params: &lsp::ProgressParams, kind: &str| {
+    params.token == token
+      && params.value.get("kind").and_then(serde_json::Value::as_str) == Some(kind)
+  };
   let begin = client
-    .take_notifications::<lsp::ProgressNotification>()
-    .into_iter()
-    .find(|params| params.token == token)
-    .unwrap_or_else(|| panic!("no progress on {token:?}"));
+    .next_notification::<lsp::ProgressNotification>(|params| kind(params, "begin"))
+    .unwrap_or_else(|error| panic!("the fetch did not begin: {error}"));
   assert_eq!(
     begin.value.get("cancellable"),
     Some(&serde_json::json!(true))
   );
+  client
+    .next_notification::<lsp::ProgressNotification>(|params| kind(params, "end"))
+    .unwrap_or_else(|error| panic!("the fetch did not end: {error}"));
+  assert_eq!(fetches(&bin), 2);
   // Neither rediscovery after the fetch nor a lock change should prompt again.
   wait_for_inputs(&mut client);
   changed(
@@ -391,13 +449,188 @@ fn unfetched_inputs_are_offered_once() {
     lsp::FileChangeType::Changed,
   );
   wait_for_inputs(&mut client);
-  // The response arrives after any prompt.
-  let _ = client.request::<lsp::ExecuteCommandRequest>(lsp::ExecuteCommandParams {
-    command:                   "nib.none".to_owned(),
-    arguments:                 None,
-    work_done_progress_params: lsp::WorkDoneProgressParams::default(),
+  let asked = questions(&mut client);
+  assert_eq!(asked.len(), 1, "{asked:?}");
+  assert_eq!(
+    asked[0].message,
+    format!(
+      "nib: {} is missing flake input bar and tack pin alias from the Nix store",
+      scratch.path().display()
+    )
+  );
+  let titles = asked[0]
+    .actions
+    .iter()
+    .flatten()
+    .map(|action| action.title.as_str())
+    .collect::<Vec<_>>();
+  assert_eq!(titles, ["Fetch inputs"]);
+  assert_eq!(progress_creations(&client), [token]);
+  assert_eq!(client.shutdown(), Ok(()));
+}
+
+#[test]
+fn only_new_missing_inputs_prompt_again() {
+  let (scratch, bin) = fetch_workspace(0);
+  both_origins(&scratch, &bin);
+  let mut client = client_with(scratch.path(), InputsSource::Discover);
+  wait_for_inputs(&mut client);
+  assert_eq!(questions(&mut client).len(), 1);
+  let pins = scratch.path().join(".tack/pins.toml");
+  let declared = fs::read_to_string(&pins).unwrap_or_else(|error| panic!("{error}"));
+  // Drop the missing pins, then bring them back.
+  for text in ["[inputs]\n", &declared] {
+    scratch.write(".tack/pins.toml", text);
+    changed(&client, &pins, lsp::FileChangeType::Changed);
+    let logged = wait_for_inputs(&mut client);
+    assert_eq!(
+      logged.contains("tack pin alias"),
+      text == declared,
+      "{logged}"
+    );
+    assert_eq!(questions(&mut client).len(), 1);
+  }
+  scratch.write(
+    "flake.lock",
+    &LOCK.replace(
+      LOCKED_HASH,
+      "sha256-AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+    ),
+  );
+  changed(
+    &client,
+    &scratch.path().join("flake.lock"),
+    lsp::FileChangeType::Changed,
+  );
+  wait_for_inputs(&mut client);
+  assert_eq!(questions(&mut client).len(), 2);
+  assert_eq!(fetches(&bin), 0);
+  assert_eq!(client.shutdown(), Ok(()));
+}
+
+#[test]
+fn nothing_missing_starts_no_progress() {
+  let (scratch, bin) = fetch_workspace(0);
+  let given = Discovery {
+    unresolved: Vec::new(),
+    ..discovery(scratch.path(), &scratch.path().join("store/foo"))
+  };
+  let mut client = client(scratch.path(), Some(given));
+  wait_for_inputs(&mut client);
+  let result = client
+    .request::<lsp::ExecuteCommandRequest>(fetch_params(scratch.path()))
+    .unwrap_or_else(|error| panic!("{error:?}"));
+  assert_eq!(result, Some(serde_json::json!([])));
+  assert_eq!(progress_creations(&client), []);
+  assert_eq!(
+    client
+      .take_notifications::<lsp::ProgressNotification>()
+      .len(),
+    0
+  );
+  assert_eq!(fetches(&bin), 0);
+  assert_eq!(client.shutdown(), Ok(()));
+}
+
+// The client sends no token, so it can only cancel through the server's.
+#[test]
+fn server_created_progress_cancels_the_fetch() {
+  let (scratch, _bin) = fetch_workspace(10);
+  let given = discovery(scratch.path(), &scratch.path().join("store/foo"));
+  let mut client = client(scratch.path(), Some(given));
+  wait_for_inputs(&mut client);
+  let running = client.send_request::<lsp::ExecuteCommandRequest>(fetch_params(scratch.path()));
+  let begin = client
+    .next_notification::<lsp::ProgressNotification>(|_| true)
+    .unwrap_or_else(|error| panic!("the fetch did not begin: {error}"));
+  assert_eq!(
+    begin.value.get("cancellable"),
+    Some(&serde_json::json!(true))
+  );
+  assert_eq!(
+    progress_creations(&client),
+    std::slice::from_ref(&begin.token)
+  );
+  client.notify::<lsp::WorkDoneProgressCancelNotification>(lsp::WorkDoneProgressCancelParams {
+    token: begin.token,
   });
-  assert_eq!(questions(&client).len(), 1);
+  let cancelled = client
+    .response(&running)
+    .unwrap_or_else(|error| panic!("{error}"));
+  assert_eq!(
+    cancelled.response_result.err().map(|error| error.code),
+    Some(ErrorCode::RequestCanceled as i32)
+  );
+  assert_eq!(client.shutdown(), Ok(()));
+}
+
+#[test]
+fn bulk_action_fetches_every_origin() {
+  let (scratch, bin) = fetch_workspace(0);
+  let given = both_origins(&scratch, &bin);
+  let main = scratch.write("sub/main.nix", "{ }\n");
+  let mut client = client(scratch.path(), Some(given));
+  wait_for_inputs(&mut client);
+  let uri = client.open(&main).unwrap_or_else(|error| panic!("{error}"));
+  let actions = client
+    .code_actions(&uri, cursor(0, 0), Some(&[FETCH_INPUTS]))
+    .unwrap_or_else(|error| panic!("{error:?}"));
+  let [action] = actions.as_slice() else {
+    panic!("not one action: {actions:?}");
+  };
+  assert_eq!(action.title, "Fetch missing inputs (2)");
+  assert_eq!(action.kind, Some(FETCH_INPUTS));
+  let fixes = client
+    .code_actions(&uri, cursor(0, 0), Some(&[lsp::CodeActionKind::QuickFix]))
+    .unwrap_or_else(|error| panic!("{error:?}"));
+  assert!(fixes.is_empty(), "{fixes:?}");
+  let command = action
+    .command
+    .clone()
+    .unwrap_or_else(|| panic!("no command: {action:?}"));
+  assert_eq!(command.command, "nib.fetchInput");
+  assert_eq!(
+    command.arguments,
+    Some(vec![serde_json::json!(scratch.path())])
+  );
+  let result = client
+    .request::<lsp::ExecuteCommandRequest>(execute(command))
+    .unwrap_or_else(|error| panic!("{error:?}"));
+  assert_eq!(
+    result,
+    Some(serde_json::json!([
+      locked_path(LOCKED_HASH),
+      locked_path(PINNED_HASH)
+    ]))
+  );
+  assert_eq!(fetches(&bin), 2);
+  let calls = fs::read_to_string(bin.join("calls")).unwrap_or_default();
+  assert!(!calls.contains("public"), "{calls}");
+  assert_eq!(client.shutdown(), Ok(()));
+}
+
+#[test]
+fn flake_declarations_offer_no_quick_fix() {
+  let (scratch, bin) = fetch_workspace(0);
+  let given = both_origins(&scratch, &bin);
+  let mut client = client(scratch.path(), Some(given));
+  wait_for_inputs(&mut client);
+  let uri = client
+    .open(&scratch.path().join("flake.nix"))
+    .unwrap_or_else(|error| panic!("{error}"));
+  let kinds = client
+    .code_actions(&uri, cursor(0, 10), None)
+    .unwrap_or_else(|error| panic!("{error:?}"))
+    .into_iter()
+    .filter(|action| {
+      action
+        .command
+        .as_ref()
+        .is_some_and(|command| command.command == "nib.fetchInput")
+    })
+    .map(|action| action.kind)
+    .collect::<Vec<_>>();
+  assert_eq!(kinds, [Some(FETCH_INPUTS)]);
   assert_eq!(client.shutdown(), Ok(()));
 }
 
@@ -406,7 +639,9 @@ fn unfetched_inputs_are_offered_once() {
 #[test]
 fn shutdown_answers_running_requests() {
   let (scratch, bin) = fetch_workspace(10);
-  let mut client = client(scratch.path(), None);
+  let given = discovery(scratch.path(), &scratch.path().join("store/foo"));
+  let mut client = client(scratch.path(), Some(given));
+  wait_for_inputs(&mut client);
   let running = client.send_request::<lsp::ExecuteCommandRequest>(fetch_params(scratch.path()));
   let started = Instant::now();
   while !fs::read_to_string(bin.join("calls")).is_ok_and(|calls| calls.contains("fetchTree")) {

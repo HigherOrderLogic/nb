@@ -34,7 +34,7 @@ pub use builtins::{BuiltinsSource, GivenBuiltins};
 pub use convert::Lines;
 pub use error::{Error, ServerError};
 pub use evaluation::{EvaluationSource, GivenEvaluation};
-pub use handlers::code_action::FIX_ALL;
+pub use handlers::code_action::{FETCH_INPUTS, FIX_ALL};
 pub use inputs::InputsSource;
 pub use lsp_server::Connection;
 pub(crate) use registry::{Handler, Registry};

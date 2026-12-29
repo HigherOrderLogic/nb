@@ -36,6 +36,9 @@ use crate::{Client, Document, Error, Handler, Lines, Snapshot, ide::cursor::Anal
 /// Code action kind for applying all safe lint fixes in a document.
 pub const FIX_ALL: lsp::CodeActionKind = lsp::CodeActionKind::new("source.fixAll.nib");
 
+/// Code action kind for fetching all missing inputs of a project.
+pub const FETCH_INPUTS: lsp::CodeActionKind = lsp::CodeActionKind::new("source.fetchInputs.nib");
+
 /// One analysis shared by all cursor actions on the same document.
 pub(super) struct Cursor<'a> {
   snapshot:  &'a Snapshot,
@@ -96,10 +99,6 @@ pub(crate) const CURSOR_ACTIONS: &[CursorAction] = &[
     command: None,
   },
   CursorAction {
-    actions: fetch_input::actions,
-    command: Some((fetch_input::COMMAND, fetch_input::run)),
-  },
-  CursorAction {
     actions: fill_hash::actions,
     command: Some((fill_hash::COMMAND, fill_hash::run)),
   },
@@ -126,6 +125,7 @@ impl Handler for CodeActions {
           lsp::CodeActionKind::RefactorExtract,
           lsp::CodeActionKind::RefactorInline,
           FIX_ALL,
+          FETCH_INPUTS,
         ]),
         documentation:              None,
         resolve_provider:           None,
@@ -222,6 +222,10 @@ impl Handler for CodeActions {
           ));
         }
       }
+    }
+
+    if wanted(only, &FETCH_INPUTS) {
+      actions.extend(fetch_input::missing(&snapshot, &document));
     }
 
     let fixable = diagnostics.iter().any(|diagnostic| {
