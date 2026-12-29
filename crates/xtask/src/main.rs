@@ -173,7 +173,7 @@ fn pinned_release() -> Option<PathBuf> {
     None,
     &offline,
   );
-  (inputs.source == nib_eval::InputSource::Flake).then(|| inputs.inputs.remove("nixpkgs"))?
+  (inputs.source == Some(nib_eval::InputOrigin::Flake)).then(|| inputs.inputs.remove("nixpkgs"))?
 }
 
 fn stdout(cmd: &mut Command) -> Result<String> {

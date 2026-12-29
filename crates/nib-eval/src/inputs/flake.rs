@@ -11,10 +11,10 @@ use std::{
 };
 
 use nib_analysis::flake::lock::{self, LockFile};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use super::{InputSource, Location, Planned, Read, Reason, hashed};
-use crate::key::fnv1a;
+use super::{InputOrigin, Location, Planned, Read, Reason, locked_tree};
+use crate::{EvalError, key::fnv1a};
 
 /// The files of a flake that decide its inputs.
 pub const FILES: &[&str] = &["flake.lock", "flake.nix"];
@@ -61,7 +61,7 @@ pub fn read(
   let mut locations = BTreeMap::new();
   let read = locked.then(|| {
     Read {
-      source:  InputSource::Flake,
+      origin:  InputOrigin::Flake,
       dir:     root.to_owned(),
       planned: lock.as_ref().map_or_else(
         || {
@@ -93,6 +93,25 @@ pub fn read(
       locations,
     }),
   )
+}
+
+/// Reads the locked attributes of `input` for `builtins.fetchTree` from the
+/// `flake.lock` in `root`.
+///
+/// # Errors
+///
+/// Fails if the lock is unreadable or invalid or does not lock `input`.
+pub fn fetch_attributes(root: &Path, input: &str) -> Result<Map<String, Value>, EvalError> {
+  let path = root.join("flake.lock");
+  fs::read_to_string(&path)
+    .map_err(|error| error.to_string())
+    .and_then(|text| lock::parse(&text))
+    .and_then(|lock| {
+      lock
+        .fetch_attributes(input)
+        .ok_or_else(|| format!("no locked input `{input}`"))
+    })
+    .map_err(|message| EvalError::Lock { path, message })
 }
 
 /// Lists reachable inputs by shortest input path, including `self` at
@@ -230,5 +249,5 @@ pub fn fetched(locked: &BTreeMap<String, Value>, store_dir: &str) -> Location {
   let Some(nar_hash) = text("narHash") else {
     return Location::Unavailable(Reason::Unlocked);
   };
-  hashed(store_dir, nar_hash, text("name").unwrap_or("source")).join(subdir)
+  locked_tree(store_dir, nar_hash, text("name").unwrap_or("source")).join(subdir)
 }

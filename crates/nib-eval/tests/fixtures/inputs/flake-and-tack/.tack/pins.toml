@@ -1,0 +1,20 @@
+[inputs.nixpkgs]
+url = "github:nixos/nixpkgs"
+dir = "lib"
+
+[inputs.alias]
+follows = "nixpkgs"
+
+[inputs.patched]
+url = "github:example/patched"
+patches = ["fix.patch"]
+
+[inputs.built]
+url = "github:example/built"
+type = "fetch"
+fetch_mode = "build"
+
+[inputs.fixed]
+url = "https://example.org/fixed.tar.gz"
+type = "fixed"
+unpack = "tarball"

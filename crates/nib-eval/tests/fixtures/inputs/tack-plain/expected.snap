@@ -11,8 +11,8 @@ nested:
 lookup path:
   nixpkgs=<fixtures>/nix-path/channels/nixpkgs
 unresolved:
-  fenix: NotFetched { store_path: "<store>/waprbml7ifxa90ylc2210jl4ilwip6qy-source" }
-  nixpkgs: NotFetched { store_path: "<store>/7hsa7rg2ip12gclc39ixqgwi0gzd3n03-source" }
+  tack pin fenix: NotFetched { store_path: "<store>/waprbml7ifxa90ylc2210jl4ilwip6qy-source" }
+  tack pin nixpkgs: NotFetched { store_path: "<store>/7hsa7rg2ip12gclc39ixqgwi0gzd3n03-source" }
 warnings:
 <nixpkgs>: <fixtures>/nix-path/channels/nixpkgs
 <nixpkgs/default.nix>: <fixtures>/nix-path/channels/nixpkgs/default.nix

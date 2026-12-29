@@ -19,9 +19,15 @@ use nib_analysis::flake::lock;
 use nib_config::EvalSection;
 use nib_eval::{
   Cache,
+  Cancel,
   Discovery,
+  EvalError,
+  InputOrigin,
+  LockOrigin,
   NixUse,
+  Reason,
   discover_inputs_in,
+  fetch_input,
   inputs::{Location, Planned, flake, tack},
   store,
 };
@@ -53,11 +59,14 @@ fn normalise(text: &str, root: &Path) -> String {
 fn describe_location(location: &Location) -> String {
   match location {
     Location::Local(path) => format!("local {}", path.display()),
-    Location::Store { root, subdir } if subdir.is_empty() => {
-      format!("store {}", root.display())
-    },
-    Location::Store { root, subdir } => {
-      format!("store {} + {subdir}", root.display())
+    Location::Store { root, subdir }
+    | Location::Patched { root, subdir }
+    | Location::Built { root, subdir } => {
+      if subdir.is_empty() {
+        format!("store {}", root.display())
+      } else {
+        format!("store {} + {subdir}", root.display())
+      }
     },
     Location::Derived { pin } => format!("derived by nix ({pin})"),
     Location::Unavailable(reason) => format!("unavailable: {reason:?}"),
@@ -94,7 +103,10 @@ fn render_plan(output: &mut String, planned: &[Planned]) {
 }
 
 fn render_discovery(output: &mut String, discovery: &Discovery) {
-  let _ = writeln!(output, "source: {:?}", discovery.source);
+  let _ = match discovery.source {
+    Some(origin) => writeln!(output, "source: {origin:?}"),
+    None => writeln!(output, "source: None"),
+  };
   let _ = writeln!(output, "nix: {:?}", discovery.nix);
   let _ = writeln!(output, "inputs:");
   for (name, path) in &discovery.inputs {
@@ -113,7 +125,11 @@ fn render_discovery(output: &mut String, discovery: &Discovery) {
   }
   let _ = writeln!(output, "unresolved:");
   for unresolved in &discovery.unresolved {
-    let _ = writeln!(output, "  {}: {:?}", unresolved.name, unresolved.reason);
+    let _ = writeln!(
+      output,
+      "  {} {}: {:?}",
+      unresolved.origin, unresolved.name, unresolved.reason
+    );
   }
   let _ = writeln!(output, "warnings:");
   for warning in &discovery.warnings {
@@ -335,4 +351,121 @@ fn failures_fall_back_with_one_warning() {
   assert_eq!(absent.nix, NixUse::Failed);
   assert_eq!(absent.warnings.len(), 1, "{:?}", absent.warnings);
   assert_eq!(absent.inputs, failed.inputs);
+}
+
+fn names<'a>(discovery: &'a Discovery, reason: &Reason) -> Vec<&'a str> {
+  discovery
+    .unresolved
+    .iter()
+    .filter(|entry| entry.origin == InputOrigin::Tack && entry.reason == *reason)
+    .map(|entry| entry.name.as_str())
+    .collect()
+}
+
+// An empty lock supplies the outputs arguments, so it still wins over tack.
+#[test]
+fn empty_flake_lock_keeps_tack_pins_fetchable() {
+  let scratch = Scratch::new();
+  let pins = fixtures().join("flake-and-tack/.tack");
+  scratch.write(
+    "flake.lock",
+    r#"{ "nodes": { "root": {} }, "root": "root", "version": 7 }"#,
+  );
+  for file in ["pins.toml", "pins.lock.json"] {
+    let text = fs::read_to_string(pins.join(file)).unwrap_or_default();
+    scratch.write(&format!(".tack/{file}"), &text);
+  }
+  let env = environment(&[
+    ("NIB_EVAL", "0".to_owned()),
+    ("NIX_STORE_DIR", ABSENT_STORE.to_owned()),
+  ]);
+  let discovery = discover_inputs_in(scratch.path(), &EvalSection::default(), None, &env);
+  assert_eq!(discovery.source, Some(InputOrigin::Flake));
+  let fetchable = discovery.fetchable();
+  assert_eq!(fetchable.len(), 1, "{fetchable:?}");
+  assert_eq!(fetchable[0].origin, LockOrigin::Tack);
+}
+
+#[test]
+fn only_locked_trees_are_fetchable() {
+  let scratch = Scratch::new();
+  let answer = format!(
+    r#"{{"nix_path":[],"fixed":{{"fixed":"{ABSENT_STORE}/11111111111111111111111111111111-fixed/fixed"}}}}"#
+  );
+  let nix = scratch.programs(
+    "bin",
+    &["nix", "nix-instantiate"],
+    &format!("#!/bin/sh\necho '{answer}'\n"),
+  );
+  let section = EvalSection {
+    binary: nix.display().to_string(),
+    ..EvalSection::default()
+  };
+  let env = environment(&[("NIX_STORE_DIR", ABSENT_STORE.to_owned())]);
+  let root = fixtures().join("flake-and-tack");
+  let discovery = discover_inputs_in(&root, &section, None, &env);
+  assert_eq!(discovery.nix, NixUse::Asked, "{:?}", discovery.warnings);
+  assert_eq!(names(&discovery, &Reason::NotMaterialized), ["patched"]);
+  assert_eq!(names(&discovery, &Reason::NotBuilt), ["built", "fixed"]);
+  // Both origins lock their own `nixpkgs`. `alias` shares the pin's tree.
+  let fetchable = discovery
+    .fetchable()
+    .into_iter()
+    .map(|input| (input.origin, input.name))
+    .collect::<Vec<_>>();
+  assert_eq!(fetchable, [
+    (LockOrigin::Flake, "nixpkgs"),
+    (LockOrigin::Tack, "alias"),
+  ]);
+  for name in ["patched", "built", "fixed", "absent"] {
+    let attributes = tack::fetch_attributes(&root.join(".tack"), name);
+    assert!(
+      matches!(attributes, Err(EvalError::Lock { .. })),
+      "{name}: {attributes:?}"
+    );
+  }
+}
+
+#[test]
+fn tack_fetches_only_what_fetch_tree_accepts() {
+  let elsewhere = fixtures().join("flake-and-tack/.tack");
+  let env = environment(&[("TACK_DIR", elsewhere.display().to_string())]);
+  let dir = tack::directory(Path::new("/nonexistent/project"), &env);
+  assert_eq!(dir, elsewhere);
+  for name in ["nixpkgs", "alias"] {
+    let attributes = tack::fetch_attributes(&dir, name).unwrap_or_default();
+    let mut keys = attributes.keys().map(String::as_str).collect::<Vec<_>>();
+    keys.sort_unstable();
+    assert_eq!(
+      keys,
+      ["lastModified", "narHash", "owner", "repo", "rev", "type"],
+      "{name}"
+    );
+    assert_eq!(
+      attributes["rev"],
+      "89abcdef0123456789abcdef0123456789abcdef"
+    );
+  }
+}
+
+#[test]
+fn fetches_report_an_unexpected_path() {
+  let scratch = Scratch::new();
+  let nix = scratch.programs(
+    "bin",
+    &["nix", "nix-instantiate"],
+    "#!/bin/sh\necho '\"/nix/store/00000000000000000000000000000000-source\"'\n",
+  );
+  let section = EvalSection {
+    binary: nix.display().to_string(),
+    ..EvalSection::default()
+  };
+  let root = fixtures().join("flake-and-tack");
+  for origin in [LockOrigin::Flake, LockOrigin::Tack] {
+    let fetched = fetch_input(&section, &root, origin, "nixpkgs", &Cancel::new());
+    assert!(
+      matches!(fetched, Err(EvalError::FetchedElsewhere { .. })),
+      "{fetched:?}"
+    );
+  }
 }

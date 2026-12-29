@@ -33,7 +33,7 @@ use gen_lsp_types as lsp;
 use lsp_server::ResponseError;
 use nib_analysis::{LineIndex, nixon::TextSize, resolve::normalise};
 use nib_config::{FormatCommand, Layers};
-use nib_eval::{Discovery, InputSource, LookupEntry, NixUse, TackPins};
+use nib_eval::{Discovery, InputOrigin, LookupEntry, NixUse, TackPins};
 use nib_lsp::{
   BuiltinsSource,
   EvaluationSource,
@@ -656,7 +656,7 @@ pub const USER_CONFIG: &str = "user.toml";
 fn nixpkgs_only(dir: &Path) -> Discovery {
   Discovery {
     flake:       None,
-    source:      InputSource::NixPath,
+    source:      Some(InputOrigin::LookupPath),
     inputs:      BTreeMap::new(),
     nested:      BTreeMap::new(),
     tack:        None,
@@ -680,7 +680,7 @@ pub fn flake_inputs(dir: &Path, inputs: &BTreeMap<String, PathBuf>) -> Discovery
     .collect::<BTreeMap<_, _>>();
   Discovery {
     flake: None,
-    source: InputSource::Flake,
+    source: Some(InputOrigin::Flake),
     lookup_path: inputs
       .iter()
       .map(|(name, path)| {

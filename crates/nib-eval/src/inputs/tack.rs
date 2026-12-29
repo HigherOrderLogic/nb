@@ -7,17 +7,116 @@ use std::{
 };
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use toml::Table;
 
-use super::{FixedPin, InputSource, Location, Planned, Read, Reason, hashed};
-use crate::key::{Environment, fnv1a};
+use super::{FixedPin, InputOrigin, Location, Planned, Read, Reason, hashed, locked_tree};
+use crate::{
+  EvalError,
+  key::{Environment, fnv1a},
+  store,
+};
 
 const PIN_FILE: &str = "pins.toml";
 const LOCK_FILE: &str = "pins.lock.json";
 
 /// Files watched for changes to pinned inputs.
 pub const FILES: &[&str] = &[PIN_FILE, LOCK_FILE];
+
+/// The lock entry keys tack's resolver passes to `builtins.fetchTree`, which
+/// rejects tack's own, such as `public` and `archive`.
+///
+/// Leaves out `name`, since [`locate`] predicts store paths named `source`.
+const FETCH_TREE_ATTRIBUTES: &[&str] = &[
+  "type",
+  "owner",
+  "repo",
+  "host",
+  "url",
+  "id",
+  "ref",
+  "rev",
+  "narHash",
+  "lastModified",
+  "revCount",
+  "submodules",
+  "shallow",
+  "allRefs",
+  "lfs",
+  "exportIgnore",
+  "verifyCommit",
+  "keytype",
+  "publicKey",
+  "publicKeys",
+  "dirtyRev",
+  "dirtyShortRev",
+  "unpack",
+  "treeHash",
+];
+
+/// Returns the tack directory of the project at `root`: an absolute
+/// `TACK_DIR`, `root` itself when it holds the pins, or its `.tack`.
+#[must_use]
+pub fn directory(root: &Path, env: Environment<'_>) -> PathBuf {
+  env("TACK_DIR")
+    .map(PathBuf::from)
+    .filter(|dir| dir.is_absolute())
+    .unwrap_or_else(|| {
+      if root.join(PIN_FILE).exists() || root.join("inputs.nix").exists() {
+        root.to_owned()
+      } else {
+        root.join(".tack")
+      }
+    })
+}
+
+/// Reads the locked attributes of the pin `name` for `builtins.fetchTree`
+/// from the tack directory `dir`, following top-level `follows`.
+///
+/// # Errors
+///
+/// Returns an error if the pins or their lock are unreadable or invalid, or if
+/// the pin has no locked tree to fetch, as for patched, built and fixed pins.
+pub fn fetch_attributes(dir: &Path, name: &str) -> Result<Map<String, Value>, EvalError> {
+  let failed = |file: &str, message: String| {
+    EvalError::Lock {
+      path: dir.join(file),
+      message,
+    }
+  };
+  let pins = fs::read(dir.join(PIN_FILE))
+    .map_err(|e| e.to_string())
+    .and_then(|text| toml::from_slice::<Pins>(&text).map_err(|e| e.to_string()))
+    .map_err(|message| failed(PIN_FILE, message))?;
+  let lock = fs::read(dir.join(LOCK_FILE))
+    .map_err(|e| e.to_string())
+    .and_then(|text| serde_json::from_slice::<Lock>(&text).map_err(|e| e.to_string()))
+    .map_err(|message| failed(LOCK_FILE, message))?;
+  let declared = pins
+    .declarations(&lock)
+    .map_err(|message| failed(PIN_FILE, message))?;
+  let target = follow(&declared, name);
+  let Some(Declaration::Pin(pin)) = declared.get(target) else {
+    return Err(failed(PIN_FILE, format!("no pin `{name}`")));
+  };
+  lock
+    .get(target)
+    .filter(|node| locked_hash(node, pin).is_some_and(|hash| store::parse_sha256(hash).is_some()))
+    .and_then(Value::as_object)
+    .map(|node| {
+      node
+        .iter()
+        .filter(|(key, _)| FETCH_TREE_ATTRIBUTES.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+    })
+    .ok_or_else(|| {
+      failed(
+        LOCK_FILE,
+        format!("the pin `{name}` has no locked tree to fetch"),
+      )
+    })
+}
 
 /// Reads tack pins, returning `None` when the declarations file is absent.
 ///
@@ -28,16 +127,7 @@ pub fn read(
   env: Environment<'_>,
   warnings: &mut Vec<String>,
 ) -> Option<Read> {
-  let dir = env("TACK_DIR")
-    .map(PathBuf::from)
-    .filter(|dir| dir.is_absolute())
-    .unwrap_or_else(|| {
-      if root.join(PIN_FILE).exists() || root.join("inputs.nix").exists() {
-        root.to_owned()
-      } else {
-        root.join(".tack")
-      }
-    });
+  let dir = directory(root, env);
   let path = dir.join(PIN_FILE);
   if !path.is_file() {
     return None;
@@ -64,13 +154,15 @@ pub fn read(
     (Vec::new(), Vec::new())
   });
   Some(Read {
-    source: InputSource::Tack,
+    origin: InputOrigin::Tack,
     dir,
     planned,
     fixed,
     content,
   })
 }
+
+type Lock = BTreeMap<String, Value>;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -189,7 +281,31 @@ impl Pins {
     }
   }
 
-  fn declarations(&self) -> Result<BTreeMap<&str, Declaration<'_>>, String> {
+  /// Global `all_follow` map: input name -> top-level pin name.
+  fn all_follow(&self) -> BTreeMap<&str, &str> {
+    let mut global = BTreeMap::new();
+    for (key, rule) in &self.all_follow {
+      let target = rule.as_str().unwrap_or(key);
+      // `target = ["alias"]` covers the target's own name too.
+      for name in std::iter::once(key.as_str())
+        .chain(
+          rule
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str),
+        )
+        .filter_map(flake_name)
+      {
+        global.entry(name).or_insert(target);
+      }
+    }
+    global
+  }
+
+  /// Lists the top-level pins, including locked ones that only
+  /// `all_follow` names.
+  fn declarations(&self, lock: &Lock) -> Result<BTreeMap<&str, Declaration<'_>>, String> {
     let mut declared = BTreeMap::new();
     let mut pending = vec![(String::new(), &self.inputs)];
     while let Some((group, entries)) = pending.pop() {
@@ -219,6 +335,19 @@ impl Pins {
         }
       }
     }
+    for (key, rule) in &self.all_follow {
+      let target = rule.as_str().unwrap_or(key);
+      if lock.contains_key(target) {
+        declared.entry(target).or_insert(Declaration::Pin(Pin {
+          flake:    true,
+          patched:  false,
+          build:    false,
+          subdir:   "",
+          follows:  None,
+          excluded: &[],
+        }));
+      }
+    }
     Ok(declared)
   }
 }
@@ -226,6 +355,18 @@ impl Pins {
 enum Declaration<'a> {
   Pin(Pin<'a>),
   Follows(&'a str),
+}
+
+// Stops within a cycle, at another alias.
+fn follow<'a>(declared: &BTreeMap<&str, Declaration<'a>>, name: &'a str) -> &'a str {
+  let mut target = name;
+  for _ in 0..declared.len() {
+    match declared.get(target) {
+      Some(Declaration::Follows(next)) => target = next,
+      _ => break,
+    }
+  }
+  target
 }
 
 // Resolve top-level follows against the declarations before locating trees.
@@ -236,35 +377,9 @@ fn plan(
   lock: &[u8],
 ) -> Result<(Vec<Planned>, Vec<FixedPin>), String> {
   let pins: Pins = toml::from_slice(pins).map_err(|e| e.to_string())?;
-  let lock: BTreeMap<String, Value> = serde_json::from_slice(lock).map_err(|e| e.to_string())?;
-  let mut declared = pins.declarations()?;
-  let mut global = BTreeMap::new();
-  for (key, rule) in &pins.all_follow {
-    let target = rule.as_str().unwrap_or(key);
-    // `target = ["alias"]` covers the target's own name too.
-    for name in std::iter::once(key.as_str())
-      .chain(
-        rule
-          .as_array()
-          .into_iter()
-          .flatten()
-          .filter_map(toml::Value::as_str),
-      )
-      .filter_map(flake_name)
-    {
-      global.entry(name).or_insert(target);
-    }
-    if lock.contains_key(target) {
-      declared.entry(target).or_insert(Declaration::Pin(Pin {
-        flake:    true,
-        patched:  false,
-        build:    false,
-        subdir:   "",
-        follows:  None,
-        excluded: &[],
-      }));
-    }
-  }
+  let lock: Lock = serde_json::from_slice(lock).map_err(|e| e.to_string())?;
+  let declared = pins.declarations(&lock)?;
+  let global = pins.all_follow();
   // Locate concrete pins before aliases so fixed tarballs are computed once.
   let mut fixed = Vec::new();
   let mut locations = BTreeMap::new();
@@ -276,13 +391,7 @@ fn plan(
   }
   let mut planned = Vec::new();
   for &name in declared.keys() {
-    let mut target = name;
-    for _ in 0..declared.len() {
-      match declared.get(target) {
-        Some(Declaration::Follows(next)) => target = next,
-        _ => break,
-      }
-    }
+    let target = follow(&declared, name);
     let (location, flake) = if let Some(value) = locations.get(target) {
       value.clone()
     } else if target.contains('/') {
@@ -307,6 +416,21 @@ fn plan(
     });
   }
   Ok((planned, fixed))
+}
+
+// The output hash of a pin that Nix builds. Without one, the resolver uses the
+// locked tree.
+fn built_hash<'a>(node: &'a Value, pin: &Pin<'_>) -> Option<&'a str> {
+  node["archive"]["outHash"].as_str().filter(|_| pin.build)
+}
+
+// The NAR hash of a pin whose locked tree is used unchanged.
+fn locked_hash<'a>(node: &'a Value, pin: &Pin<'_>) -> Option<&'a str> {
+  let replaced = pin.patched || built_hash(node, pin).is_some();
+  if replaced || node["type"] == "fixed" || node["type"] == "path" {
+    return None;
+  }
+  node["narHash"].as_str()
 }
 
 fn locate(
@@ -344,22 +468,23 @@ fn locate(
     else {
       return unlocked;
     };
-    return Location::Store {
+    return Location::Patched {
       root:   Path::new(store).join(path),
       subdir: String::new(),
     };
   }
-  if pin.build
-    && let Some(hash) = node["archive"]["outHash"].as_str()
-  {
-    return hashed(store, hash, "source").join("source");
+  if let Some(hash) = built_hash(node, pin) {
+    return hashed(store, hash, "source").map_or_else(Location::Unavailable, |root| {
+      Location::Built {
+        root,
+        subdir: "source".to_owned(),
+      }
+    });
   }
   if node["type"] == "path" {
     return node["path"]
       .as_str()
       .map_or(unlocked, |path| Location::Local(dir.join(path)));
   }
-  node["narHash"]
-    .as_str()
-    .map_or(unlocked, |hash| hashed(store, hash, "source"))
+  locked_hash(node, pin).map_or(unlocked, |hash| locked_tree(store, hash, "source"))
 }

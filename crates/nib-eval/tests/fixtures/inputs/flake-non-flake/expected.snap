@@ -20,11 +20,11 @@ inputs:
 nested:
 lookup path:
 unresolved:
-  fenix: NotFetched { store_path: "<store>/q7xs478x7z7darmp5ydi92fn4slwf092-source" }
-  kdl: NotFetched { store_path: "<store>/swlchfmy3a7d54bfif4wmb9nasiap18j-source" }
-  kdl-v1: NotFetched { store_path: "<store>/p8k9fpp5cpnq9zd1lnzwmza4yxwsvbzn-source" }
-  nixpkgs: NotFetched { store_path: "<store>/74hxznbbi90lqsj3pcpfdfx0v95a99g5-source" }
-  fenix/rust-analyzer-src: NotFetched { store_path: "<store>/qcnksph2pdn04fslq0ripa506g1j2khc-source" }
+  flake input fenix: NotFetched { store_path: "<store>/q7xs478x7z7darmp5ydi92fn4slwf092-source" }
+  flake input kdl: NotFetched { store_path: "<store>/swlchfmy3a7d54bfif4wmb9nasiap18j-source" }
+  flake input kdl-v1: NotFetched { store_path: "<store>/p8k9fpp5cpnq9zd1lnzwmza4yxwsvbzn-source" }
+  flake input nixpkgs: NotFetched { store_path: "<store>/74hxznbbi90lqsj3pcpfdfx0v95a99g5-source" }
+  flake input fenix/rust-analyzer-src: NotFetched { store_path: "<store>/qcnksph2pdn04fslq0ripa506g1j2khc-source" }
 warnings:
 <nixpkgs>: not found
 <nixpkgs/default.nix>: not found

@@ -29,13 +29,13 @@ inputs:
 nested:
 lookup path:
 unresolved:
-  files: NotFetched { store_path: "<store>/ivjbsjwh2qpckplf3ac6ly3lj9wa3s7c-source" }
-  flake-compat_dedupe: NotFetched { store_path: "<store>/jck2vywm74cvl98jd7kvc1367iyrkd85-source" }
-  git-hooks: NotFetched { store_path: "<store>/x8ji2cgvlwyznvr0821jpwknrwayr189-source" }
-  gitignore_dedupe: NotFetched { store_path: "<store>/788mf1qxh3yd7095iqlr6z4sdn8i6lfm-source" }
-  make-shell: NotFetched { store_path: "<store>/xbxvdkljlj0avr338mgrkdgykg89vm55-source" }
-  nixpkgs_dedupe: NotFetched { store_path: "<store>/cg42wsklcv761zr1csyyakqdlyqxa1y8-source" }
-  treefmt: NotFetched { store_path: "<store>/g9asij9dp30lxd570086d6d48dwy2wc7-source" }
+  flake input files: NotFetched { store_path: "<store>/ivjbsjwh2qpckplf3ac6ly3lj9wa3s7c-source" }
+  flake input flake-compat_dedupe: NotFetched { store_path: "<store>/jck2vywm74cvl98jd7kvc1367iyrkd85-source" }
+  flake input git-hooks: NotFetched { store_path: "<store>/x8ji2cgvlwyznvr0821jpwknrwayr189-source" }
+  flake input gitignore_dedupe: NotFetched { store_path: "<store>/788mf1qxh3yd7095iqlr6z4sdn8i6lfm-source" }
+  flake input make-shell: NotFetched { store_path: "<store>/xbxvdkljlj0avr338mgrkdgykg89vm55-source" }
+  flake input nixpkgs_dedupe: NotFetched { store_path: "<store>/cg42wsklcv761zr1csyyakqdlyqxa1y8-source" }
+  flake input treefmt: NotFetched { store_path: "<store>/g9asij9dp30lxd570086d6d48dwy2wc7-source" }
 warnings:
 <nixpkgs>: not found
 <nixpkgs/default.nix>: not found
