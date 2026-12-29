@@ -244,9 +244,10 @@ struct Server {
   documents:   Arc<HashMap<lsp::Uri, Document>>,
   configs:     Configs,
   revision:    u64,
+  /// Counter for progress tokens reserved for `workspace/executeCommand`.
+  commands:    u64,
   pending:     HashMap<RequestId, Running>,
-  /// Commands started from user prompts use their request ID as a progress
-  /// token and have no client waiting for a reply.
+  /// Commands started from user prompts (no client is waiting for a reply).
   started:     HashMap<RequestId, Running>,
   /// The number of the last command in `started`.
   runs:        u64,
@@ -314,6 +315,7 @@ impl Server {
       documents: Arc::default(),
       configs,
       revision: 0,
+      commands: 0,
       pending: HashMap::new(),
       started: HashMap::new(),
       runs: 0,
@@ -436,6 +438,7 @@ impl Server {
       values:      self.evaluations.values(),
       signatures:  self.evaluations.signatures(),
       cancel:      nib_eval::Cancel::new(),
+      progress:    None,
       documents:   Arc::clone(&self.documents),
     }
   }
@@ -543,19 +546,29 @@ impl Server {
     }
   }
 
-  fn start(&self, request: Request) -> Result<Option<Running>, Error> {
+  fn start(&mut self, request: Request) -> Result<Option<Running>, Error> {
     let Some(route) = self.registry.get(&request.method) else {
       return Ok(None);
     };
     let handler = route.handle;
-    let snapshot = self.snapshot();
+    let mut snapshot = self.snapshot();
+    let mut progress = request
+      .params
+      .get("workDoneToken")
+      .and_then(|token| serde_json::from_value(token.clone()).ok());
+    if progress.is_none()
+      && self.client.work_done_progress
+      && request.method == lsp::ExecuteCommandRequest::METHOD.as_str()
+    {
+      let token = lsp::ProgressToken::String(format!("nib-command-{}", self.commands));
+      self.commands += 1;
+      snapshot.progress = Some(token.clone());
+      progress = Some(token);
+    }
     let running = Running {
-      token:    snapshot.db.cancellation_token(),
-      process:  snapshot.cancel.clone(),
-      progress: request
-        .params
-        .get("workDoneToken")
-        .and_then(|token| serde_json::from_value(token.clone()).ok()),
+      token: snapshot.db.cancellation_token(),
+      process: snapshot.cancel.clone(),
+      progress,
     };
     let (id, params) = (request.id, request.params);
     let sender = self.sender.clone();
@@ -634,21 +647,10 @@ impl Server {
   fn run_command(&mut self, command: lsp::Command) {
     self.runs += 1;
     let name = format!("nib-run-{}", self.runs);
-    let token = self.client.work_done_progress.then(|| {
-      let token = lsp::ProgressToken::String(name.clone());
-      self.request_client::<lsp::WorkDoneProgressCreateRequest>(
-        lsp::WorkDoneProgressCreateParams {
-          token: token.clone(),
-        },
-      );
-      token
-    });
     let params = lsp::ExecuteCommandParams {
       command:                   command.command,
       arguments:                 command.arguments,
-      work_done_progress_params: lsp::WorkDoneProgressParams {
-        work_done_token: token,
-      },
+      work_done_progress_params: lsp::WorkDoneProgressParams::default(),
     };
     let request = Request::new(
       RequestId::from(name),

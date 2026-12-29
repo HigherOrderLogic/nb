@@ -10,7 +10,7 @@ use std::{
 
 use crossbeam_channel::Sender;
 use nib_config::EvalSection;
-use nib_eval::{Discovery, InputOrigin, NixUse, Reason};
+use nib_eval::{Discovery, LockOrigin, NixUse};
 
 use crate::{
   handlers::code_action::fetch_input,
@@ -43,7 +43,7 @@ pub(crate) struct Inputs {
   /// The roots the newest request was made for.
   roots:    Vec<PathBuf>,
   /// The folders and missing store paths the user was asked about.
-  asked:    HashSet<(PathBuf, Vec<PathBuf>)>,
+  asked:    HashSet<(PathBuf, PathBuf)>,
 }
 
 impl Inputs {
@@ -129,40 +129,47 @@ impl Inputs {
     update
   }
 
-  /// With evaluation enabled, offer to fetch missing locked inputs once
-  /// per folder and set of missing store paths.
+  /// With evaluation enabled, offers to fetch missing locked inputs, once per
+  /// folder until a new store path is missing.
   fn ask_to_fetch(&mut self, folder: &Path, discovery: &Discovery) -> Option<Question> {
-    if discovery.source != Some(InputOrigin::Flake) || discovery.nix == NixUse::Disabled {
+    if discovery.nix == NixUse::Disabled {
       return None;
     }
-    let (names, mut paths): (Vec<_>, Vec<_>) = discovery
-      .unresolved
-      .iter()
-      .filter(|entry| entry.origin == InputOrigin::Flake)
-      .filter_map(|entry| {
-        match &entry.reason {
-          Reason::NotFetched { store_path } => Some((entry.name.clone(), store_path.clone())),
-          _ => None,
-        }
-      })
-      .unzip();
-    paths.sort_unstable();
-    if names.is_empty() || !self.asked.insert((folder.to_owned(), paths)) {
+    let fetchable = discovery.fetchable();
+    let mut any_new = false;
+    for input in &fetchable {
+      any_new |= self
+        .asked
+        .insert((folder.to_owned(), input.store_path.to_owned()));
+    }
+    if !any_new {
       return None;
     }
-    let message = format!(
-      "{}: missing flake input{} in the Nix store: {}",
-      folder.display(),
-      if names.len() == 1 { "" } else { "s" },
-      names.join(", ")
-    );
+    let groups = [
+      (LockOrigin::Flake, "flake input", "flake inputs"),
+      (LockOrigin::Tack, "tack pin", "tack pins"),
+    ]
+    .into_iter()
+    .filter_map(|(origin, singular, plural)| {
+      let names = fetchable
+        .iter()
+        .filter(|input| input.origin == origin)
+        .map(|input| input.name)
+        .collect::<Vec<_>>();
+      match names.as_slice() {
+        [] => None,
+        [name] => Some(format!("{singular} {name}")),
+        _ => Some(format!("{plural} {}", names.join(", "))),
+      }
+    })
+    .collect::<Vec<_>>();
     Some(Question {
-      message,
-      actions: vec![fetch_input::command(
-        "Fetch inputs".to_owned(),
-        folder,
-        names,
-      )],
+      message: format!(
+        "{} is missing {} from the Nix store",
+        folder.display(),
+        groups.join(" and ")
+      ),
+      actions: vec![fetch_input::command("Fetch inputs".to_owned(), folder)],
     })
   }
 }

@@ -4,119 +4,87 @@
 use std::path::{Path, PathBuf};
 
 use gen_lsp_types as lsp;
-use nib_analysis::flake::{declarations, is_flake};
-use nib_eval::{InputOrigin, LockOrigin, Reason};
 use serde_json::Value;
 
-use crate::{Error, Snapshot, handlers::command::Background};
+use crate::{Document, Error, Snapshot, handlers::command::Background};
 
-/// Pass the flake directory followed by one or more input paths such as
-/// `nixpkgs` or `a/nixpkgs`.
+/// Takes `[root]` and fetches every missing input for that project.
 pub(crate) const COMMAND: &str = "nib.fetchInput";
 
 #[must_use]
-pub(crate) fn command(
-  title: String,
-  directory: &Path,
-  inputs: impl IntoIterator<Item = String>,
-) -> lsp::Command {
-  let mut arguments = vec![Value::String(directory.display().to_string())];
-  arguments.extend(inputs.into_iter().map(Value::String));
-  super::command(title, COMMAND, arguments)
+pub(crate) fn command(title: String, root: &Path) -> lsp::Command {
+  super::command(title, COMMAND, vec![Value::String(
+    root.display().to_string(),
+  )])
 }
 
+/// Offers to fetch every missing input of the project `document` is in.
 #[must_use]
-pub(super) fn actions(cursor: &super::Cursor<'_>) -> Vec<lsp::CodeAction> {
-  let (snapshot, document) = (cursor.snapshot, cursor.document);
-  if !is_flake(&document.path) || !nib_eval::enabled() {
-    return Vec::new();
+pub(super) fn missing(snapshot: &Snapshot, document: &Document) -> Option<lsp::CodeAction> {
+  if !document.analysed || !nib_eval::enabled() {
+    return None;
   }
-  let Some(directory) = document.path.parent() else {
-    return Vec::new();
+  let (root, discovery) = snapshot.project_of(&document.path)?;
+  let title = match discovery.fetchable().len() {
+    0 => return None,
+    1 => "Fetch missing input".to_owned(),
+    count => format!("Fetch missing inputs ({count})"),
   };
-  let Some(declaration) = declarations(&cursor.analysis.parsed)
-    .into_iter()
-    .find(|declaration| declaration.range.contains_range(cursor.range))
-  else {
-    return Vec::new();
-  };
-  snapshot
-    .inputs
-    .iter()
-    .filter(|(folder, discovery)| {
-      folder == directory
-        || discovery
-          .inputs
-          .get("self")
-          .is_some_and(|own| own == directory)
-    })
-    .flat_map(|(_, discovery)| &discovery.unresolved)
-    .filter(|entry| {
-      entry.origin == InputOrigin::Flake && matches!(entry.reason, Reason::NotFetched { .. })
-    })
-    .filter(|entry| {
-      entry.name == declaration.name
-        || entry
-          .name
-          .strip_prefix(&declaration.name)
-          .is_some_and(|rest| rest.starts_with('/'))
-    })
-    .map(|entry| {
-      let name = entry.name.clone();
-      let title = format!("Fetch input `{name}`");
-      super::quick_fix(command(title, directory, [name]))
-    })
-    .collect()
+  Some(lsp::CodeAction {
+    title: title.clone(),
+    kind: Some(super::FETCH_INPUTS),
+    command: Some(command(title, root)),
+    ..Default::default()
+  })
 }
 
-/// Fetch locked trees serially, rediscover inputs and return the store paths.
+/// Fetch missing locked trees serially, rediscover inputs and return the store
+/// paths.
 pub(crate) fn run(
   snapshot: Snapshot,
   arguments: &[Value],
   token: Option<lsp::ProgressToken>,
 ) -> Result<Value, Error> {
-  let names = arguments
-    .iter()
-    .map(|argument| argument.as_str().map(str::to_owned))
-    .collect::<Option<Vec<_>>>();
-  let Some((directory, inputs)) = names
-    .as_deref()
-    .and_then(<[String]>::split_first)
-    .filter(|(_, inputs)| !inputs.is_empty())
-  else {
+  let [Value::String(root)] = arguments else {
     return Err(Error::invalid_params(format!(
-      "`{COMMAND}` expects a flake directory and input names"
+      "`{COMMAND}` expects a project root"
     )));
   };
-  let directory = PathBuf::from(directory);
-  let eval = (*snapshot.eval).clone();
-  let title = match inputs {
-    [input] => format!("Fetching input `{input}`"),
+  let root = PathBuf::from(root);
+  let inputs = snapshot
+    .inputs
+    .iter()
+    .find(|(folder, discovery)| {
+      *folder == root || discovery.inputs.get("self").is_some_and(|own| *own == root)
+    })
+    .map(|(_, discovery)| discovery.fetchable())
+    .unwrap_or_default()
+    .into_iter()
+    .map(|input| (input.origin, input.name.to_owned()))
+    .collect::<Vec<_>>();
+  let title = match inputs.as_slice() {
+    [] => return Ok(Value::Array(Vec::new())),
+    [(origin, name)] => format!("Fetching {origin} `{name}`"),
     _ => format!("Fetching {} inputs", inputs.len()),
   };
+  let eval = (*snapshot.eval).clone();
   let background = Background::begin(&snapshot, token, title);
   // Fetching may take minutes and needs no database.
   drop(snapshot);
   let mut paths = Vec::new();
   let mut failures = Vec::new();
-  for input in inputs {
+  for (origin, name) in &inputs {
     if background.cancel().is_cancelled() {
       break;
     }
     if inputs.len() > 1 {
-      background.progress(format!("`{input}`"));
+      background.progress(format!("{origin} `{name}`"));
     }
-    match nib_eval::fetch_input(
-      &eval,
-      &directory,
-      LockOrigin::Flake,
-      input,
-      background.cancel(),
-    ) {
+    match nib_eval::fetch_input(&eval, &root, *origin, name, background.cancel()) {
       Ok(path) => paths.push(path.display().to_string()),
       Err(error) => {
         failures.push(format!(
-          "fetching `{input}`: {}",
+          "fetching {origin} `{name}`: {}",
           nib_eval::error_chain(&error)
         ));
       },

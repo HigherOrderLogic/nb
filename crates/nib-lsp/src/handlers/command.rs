@@ -1,19 +1,20 @@
 //! Drop the snapshot before running Nix so writes can proceed. Client
 //! cancellation and shutdown signal the process through the same token.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use gen_lsp_types as lsp;
 use serde_json::Value;
 
-use super::code_action::CURSOR_ACTIONS;
+use super::code_action::{CURSOR_ACTIONS, fetch_input};
 use crate::{Client, Error, Handler, Snapshot, snapshot::Outbox};
 
 pub(crate) type Command =
   fn(Snapshot, &[Value], Option<lsp::ProgressToken>) -> Result<Value, Error>;
 
 fn commands() -> impl Iterator<Item = (&'static str, Command)> {
-  CURSOR_ACTIONS.iter().filter_map(|action| action.command)
+  CURSOR_ACTIONS
+    .iter()
+    .filter_map(|action| action.command)
+    .chain([(fetch_input::COMMAND, fetch_input::run as Command)])
 }
 
 pub(crate) struct Commands;
@@ -53,28 +54,23 @@ pub(crate) struct Background {
 }
 
 impl Background {
-  /// Starts reporting progress titled `title`, on the given `token` or
-  /// on one nib creates when the client allows it. Only progress on a
-  /// given token can be cancelled, because the main loop knows it
-  /// (`window/workDoneProgress/cancel`).
+  /// Starts reporting cancellable progress titled `title` on the client's
+  /// `token`, or announces the token reserved in `snapshot.progress`.
+  /// Either token is tracked by the main loop for
+  /// `window/workDoneProgress/cancel`.
   #[must_use]
   pub(crate) fn begin(
     snapshot: &Snapshot,
     token: Option<lsp::ProgressToken>,
     title: String,
   ) -> Self {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let cancellable = token.is_some();
     let outbox = snapshot.outbox.clone();
     let token = token.or_else(|| {
-      snapshot.client.work_done_progress.then(|| {
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let token = lsp::ProgressToken::String(format!("nib-command-{number}"));
-        outbox.request::<lsp::WorkDoneProgressCreateRequest>(lsp::WorkDoneProgressCreateParams {
-          token: token.clone(),
-        });
-        token
-      })
+      let token = snapshot.progress.clone()?;
+      outbox.request::<lsp::WorkDoneProgressCreateRequest>(lsp::WorkDoneProgressCreateParams {
+        token: token.clone(),
+      });
+      Some(token)
     });
     let this = Self {
       outbox,
@@ -83,7 +79,7 @@ impl Background {
     };
     this.report(lsp::WorkDoneProgressBegin {
       title,
-      cancellable: Some(cancellable),
+      cancellable: Some(true),
       message: None,
       percentage: None,
     });
