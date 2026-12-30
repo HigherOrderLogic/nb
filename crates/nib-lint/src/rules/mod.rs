@@ -178,6 +178,7 @@ pub(crate) static RULES: &[&Rule] = &[
   &substitute::SUBSTITUTE_MISSING_FILE,
   &substitute::SOURCE_MISMATCH,
   &disabled_tests::UNMATCHABLE_DISABLED_TEST,
+  &disabled_tests::MISSING_DISABLED_TEST,
   &shellcheck::SHELLCHECK,
   &undefined_variable::UNDEFINED_VARIABLE,
   &self_reference::SELF_REFERENCE,

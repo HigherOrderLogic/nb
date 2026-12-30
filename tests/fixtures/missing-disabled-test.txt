@@ -1,0 +1,93 @@
+=== local source
+//- default.nix
+{ stdenv, pytestCheckHook }:
+stdenv.mkDerivation {
+  src = ./src;
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ pytestCheckHook ];
+  disabledTests = [
+    # network
+    "test_gone"
+    "test_kept"
+    "TEST_KE"
+    "test_kept_1_small"
+    "test_module"
+    "test_gone and slow"
+  ];
+}
+//- src/tests/test_module.py
+def test_kept(): ...
+
+//- expected.snap
+-- default.nix
+default.nix:8:5: warning[missing-disabled-test]: no test in the source matches `test_gone`
+  |
+8 |     "test_gone"
+  |     ^^^^^^^^^^^
+  = note: upstream may have renamed the test
+  = fix (unsafe): Remove the entry
+
+-- default.nix (fixed, safe and unsafe)
+{ stdenv, pytestCheckHook }:
+stdenv.mkDerivation {
+  src = ./src;
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ pytestCheckHook ];
+  disabledTests = [
+    # network
+    "test_kept"
+    "TEST_KE"
+    "test_kept_1_small"
+    "test_module"
+    "test_gone and slow"
+  ];
+}
+
+=== source without tests
+//- default.nix
+{ stdenv, pytestCheckHook }:
+stdenv.mkDerivation {
+  src = ./src;
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ pytestCheckHook ];
+  disabledTests = [ "test_gone" ];
+}
+//- src/setup.py
+print()
+
+//- expected.snap
+-- default.nix
+no diagnostics
+
+=== patched
+//- default.nix
+{ stdenv, pytestCheckHook }:
+stdenv.mkDerivation {
+  src = ./src;
+  patches = [ ./add-test.patch ];
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ pytestCheckHook ];
+  disabledTests = [ "test_gone" ];
+}
+//- src/test_a.py
+def test_kept(): ...
+//- expected.snap
+-- default.nix
+no diagnostics
+
+=== inherited tests
+//- default.nix
+{ stdenv, pytestCheckHook }:
+stdenv.mkDerivation {
+  src = ./src;
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ pytestCheckHook ];
+  disabledTests = [ "test_reset" ];
+}
+//- src/test_a.py
+class TestA(dep.EnvironmentTestMixin, unittest.TestCase):
+    def test_kept(self): ...
+//- expected.snap
+-- default.nix
+no diagnostics
+
